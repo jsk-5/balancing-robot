@@ -11,7 +11,7 @@
 - esp32 *
 - charger for li ion battery *
 
-*(need to purchase)
+*need to purchase
 
 ## Block diagram
 
