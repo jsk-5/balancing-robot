@@ -15,4 +15,4 @@
 
 ## Block diagram
 
-![Block diagram for how components will be connected](balancing_robot_block_diagram.drawio.svg)
+![Block diagram for how components will be connected](images/balancing_robot_block_diagram.drawio.svg)
