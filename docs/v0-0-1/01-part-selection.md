@@ -10,3 +10,8 @@
 - 2x weel to ddrive adapter
 - esp32
 - charger for li ion battery
+
+
+## Block diagram
+
+![Block diagram for how components will be connected](balancing_robot_block_diagram.drawio.svg)
