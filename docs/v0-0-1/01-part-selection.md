@@ -3,14 +3,15 @@
 
 
 - 2x NEMA 17 motors
-- 3s2p li ion battery (need to purchase)
-- MPU6050 (Maybe BMI270) (need to purchase)
+- 3s2p li ion battery *
+- MPU6050 (Maybe BMI270) *
 - 2x DRV8825
-- 2x wheel
-- 2x weel to ddrive adapter
-- esp32
-- charger for li ion battery
+- 2x wheel *
+- 2x weel to ddrive adapter *
+- esp32 *
+- charger for li ion battery *
 
+*(need to purchase)
 
 ## Block diagram
 
