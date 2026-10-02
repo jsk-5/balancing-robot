@@ -1,6 +1,6 @@
 # First 3D-printed chassis prototype
 
-![3d model preview](..\..\models\blender\balance_robot_chassis_preview.png)
+![3d model preview](../../models/blender/balance_robot_chassis_preview.png)
 
 The chassis was developed to support the PID-balancing goal in [00-goals.md](00-goals.md), using the components listed in [01-part-selection.md](01-part-selection.md).
 
