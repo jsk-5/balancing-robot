@@ -1,5 +1,7 @@
 # First 3D-printed chassis prototype
 
+![3d model preview](..\..\models\blender\balance_robot_chassis_preview.png)
+
 The chassis was developed to support the PID-balancing goal in [00-goals.md](00-goals.md), using the components listed in [01-part-selection.md](01-part-selection.md).
 
 ## Build process
@@ -19,7 +21,18 @@ I widened the chassis to 161 mm, shortened its base to match the 70 mm-deep top,
 
 Wheels increased from 80 to 100 mm diameter. Lowering the axle to 34 mm gave the current design 16 mm of upright ground clearance.
 
-Boolean operations, mesh repair and manifold checks produced one connected chassis and two separate wheel/hub meshes. The current source is [balance_robot_chassis.blend](../../outputs/balance_robot_chassis.blend). Parts are exported from Blender for Bambu Studio; motor and shaft references are excluded. The combined assembly and balancing performance still need testing.
+## Thoughts on using codex with Blender MCP
+I accidentally designed much of this model with the free tier of codex. I thought the performance using this was relatively poor and it required significant guidance.
+
+When I swapped to using sol-6.1-light, the process was much smoother and the model started recommending genuine improvements, eg:
+- Printing some test pieces for tolerances of the nuts, bolts and motor shafts
+- Caught the fact my wheel size didnt clear the bottom of the robot chassis, which I missed.
+
+Because the model uses the blender MCP, it seems to draw the polygons in a very awkward way. Which means simple operations like extending a face become difficult.
+
+Overall, I think I would've completed the model in approximately the same time. Because I used the model I haven't become more confident using blender at all, any subsequent model will still have to lean on using an LLM. Whereas if I had done the model on my own, my skills would've improved.
+
+Since the 3d model I'm using for this project isn't super complex - this isn't a problem.
 
 ## TODO
 
