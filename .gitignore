@@ -1,3 +1,7 @@
-.pio
+.pio/
 outputs/
 work/
+.vscode/*
+!.vscode/extensions.json
+__pycache__/
+*.blend1

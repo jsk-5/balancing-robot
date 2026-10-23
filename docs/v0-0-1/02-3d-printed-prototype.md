@@ -16,6 +16,9 @@ Before printing the full chassis, I made a flat motor-mount plate and labelled s
 | D-shaft bore | 5.3 mm curved diameter; 4.7 mm flat-to-curve |
 | M4 bolt hole | 4.1 mm for a sliding fit |
 | M4 nut pocket | 7.0 mm across flats; 3.2 mm thick |
+| Perfboard press-fit mount | 2.0 mm pins; 45.8 × 65.8 mm hole centres; 7 mm spacers above mounting surface |
+
+The 2.0 mm perfboard pin test print fitted perfectly, confirmed on 16 October 2026. Reuse these dimensions for the chassis mounts; see [the fit-test notes](03-perfboard-fit-test.md) for the tested geometry and files. Chassis integration is still pending.
 
 I widened the chassis to 161 mm, shortened its base to match the 70 mm-deep top, and made the walls and pillars flush with the horizontal plates. The internal plates now span 155 mm between the side walls.
 
@@ -39,6 +42,6 @@ Since the 3d model I'm using for this project isn't super complex - this isn't a
 - [ ] Separate the chassis into pieces so outward faces can print directly on the hotbed for the preferred surface finish.
 - [ ] Move the top-panel holes closer together to zip-tie a battery onto it.
 - [ ] Increase clearance between the chassis corners and wheels.
-- [ ] Add a circumferential wheel groove to hold a rubber band in place.
+- [x] Create a separate grooved wheel for a 6 mm wide, 1 mm thick rubber band (see [04-wheel-rubber-band-groove.md](04-wheel-rubber-band-groove.md)).
 - [ ] Add prongs in the circuit slot to press-fit perfboard; test against the actual board thickness.
 

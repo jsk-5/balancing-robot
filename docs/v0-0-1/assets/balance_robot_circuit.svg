@@ -1,0 +1,157 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1220" viewBox="0 0 1600 1220">
+<rect width="1600" height="1220" fill="#fff"/>
+<style>text{font-family:Arial,sans-serif;fill:#172637} .pin{font-size:17px} .net{font-size:16px;font-weight:bold} .small{font-size:17px}</style>
+<text x="60" y="55" font-size="30" style="fill:#172637" text-anchor="start">BALANCING ROBOT / CIRCUIT CONNECTION DIAGRAM</text>
+<text x="60" y="87" font-size="19" style="fill:#172637" text-anchor="start">ESP32 dev board • 2 × DRV8825 carriers • SparkFun MPU-9250 • 12 V → 5 V converter</text>
+<text x="60" y="119" font-size="17" style="fill:#172637" text-anchor="start">Matching net labels are electrically connected. Module blocks are functional; physical pin positions vary.</text>
+<rect x="160" y="170" width="280" height="170" rx="9" fill="#182433" stroke="#ffffff" stroke-width="2"/>
+<text x="300.0" y="202" font-size="23" style="fill:#ffffff" text-anchor="middle">12 V → 5 V</text>
+<text x="300.0" y="226" font-size="15" style="fill:#ffffff" text-anchor="middle">DC–DC step-down / black box</text>
+<path d="M132 255 L160 255" stroke="#d13b32" stroke-width="2" fill="none"/>
+<text x="172" y="261" font-size="17" style="fill:#ffffff" text-anchor="start">IN +</text>
+<text x="125" y="261" font-size="16" style="fill:#d13b32" text-anchor="end">12V</text>
+<path d="M132 300 L160 300" stroke="#263446" stroke-width="2" fill="none"/>
+<text x="172" y="306" font-size="17" style="fill:#ffffff" text-anchor="start">IN −</text>
+<text x="125" y="306" font-size="16" style="fill:#263446" text-anchor="end">GND</text>
+<path d="M440 255 L468 255" stroke="#d17a00" stroke-width="2" fill="none"/>
+<text x="428" y="261" font-size="17" style="fill:#ffffff" text-anchor="end">OUT +</text>
+<text x="475" y="261" font-size="16" style="fill:#d17a00" text-anchor="start">5V</text>
+<path d="M440 300 L468 300" stroke="#263446" stroke-width="2" fill="none"/>
+<text x="428" y="306" font-size="17" style="fill:#ffffff" text-anchor="end">OUT −</text>
+<text x="475" y="306" font-size="16" style="fill:#263446" text-anchor="start">GND</text>
+<text x="60" y="375" font-size="18" style="fill:#172637" text-anchor="start">SUPPLY: 12 V DC → 12V net; supply negative → GND net.</text>
+<rect x="160" y="425" width="280" height="440" rx="9" fill="#f4f7fb" stroke="#172637" stroke-width="2"/>
+<text x="300.0" y="457" font-size="23" style="fill:#172637" text-anchor="middle">ESP32</text>
+<text x="300.0" y="481" font-size="15" style="fill:#172637" text-anchor="middle">Generic ESP32-WROOM dev board</text>
+<path d="M132 520 L160 520" stroke="#d17a00" stroke-width="2" fill="none"/>
+<text x="172" y="526" font-size="17" style="fill:#172637" text-anchor="start">5V / VIN (5 V input)</text>
+<text x="125" y="526" font-size="16" style="fill:#d17a00" text-anchor="end">5V</text>
+<path d="M132 560 L160 560" stroke="#263446" stroke-width="2" fill="none"/>
+<text x="172" y="566" font-size="17" style="fill:#172637" text-anchor="start">GND</text>
+<text x="125" y="566" font-size="16" style="fill:#263446" text-anchor="end">GND</text>
+<path d="M440 520 L468 520" stroke="#a447b0" stroke-width="2" fill="none"/>
+<text x="428" y="526" font-size="17" style="fill:#172637" text-anchor="end">3V3 output</text>
+<text x="475" y="526" font-size="16" style="fill:#a447b0" text-anchor="start">3V3</text>
+<path d="M440 575 L468 575" stroke="#087c94" stroke-width="2" fill="none"/>
+<text x="428" y="581" font-size="17" style="fill:#172637" text-anchor="end">GPIO 21</text>
+<text x="475" y="581" font-size="16" style="fill:#087c94" text-anchor="start">SDA</text>
+<path d="M440 615 L468 615" stroke="#087c94" stroke-width="2" fill="none"/>
+<text x="428" y="621" font-size="17" style="fill:#172637" text-anchor="end">GPIO 22</text>
+<text x="475" y="621" font-size="16" style="fill:#087c94" text-anchor="start">SCL</text>
+<path d="M440 675 L468 675" stroke="#087c94" stroke-width="2" fill="none"/>
+<text x="428" y="681" font-size="17" style="fill:#172637" text-anchor="end">GPIO 23</text>
+<text x="475" y="681" font-size="16" style="fill:#087c94" text-anchor="start">STEP_L</text>
+<path d="M440 715 L468 715" stroke="#087c94" stroke-width="2" fill="none"/>
+<text x="428" y="721" font-size="17" style="fill:#172637" text-anchor="end">GPIO 5</text>
+<text x="475" y="721" font-size="16" style="fill:#087c94" text-anchor="start">DIR_L</text>
+<path d="M440 775 L468 775" stroke="#087c94" stroke-width="2" fill="none"/>
+<text x="428" y="781" font-size="17" style="fill:#172637" text-anchor="end">GPIO 25 *</text>
+<text x="475" y="781" font-size="16" style="fill:#087c94" text-anchor="start">STEP_R</text>
+<path d="M440 815 L468 815" stroke="#087c94" stroke-width="2" fill="none"/>
+<text x="428" y="821" font-size="17" style="fill:#172637" text-anchor="end">GPIO 26 *</text>
+<text x="475" y="821" font-size="16" style="fill:#087c94" text-anchor="start">DIR_R</text>
+<rect x="1030" y="170" width="340" height="300" rx="9" fill="#fff3f1" stroke="#172637" stroke-width="2"/>
+<text x="1200.0" y="202" font-size="23" style="fill:#172637" text-anchor="middle">SparkFun MPU-9250</text>
+<text x="1200.0" y="226" font-size="15" style="fill:#172637" text-anchor="middle">I²C mode • address 0x68</text>
+<path d="M1002 255 L1030 255" stroke="#a447b0" stroke-width="2" fill="none"/>
+<text x="1042" y="261" font-size="17" style="fill:#172637" text-anchor="start">VDD</text>
+<text x="995" y="261" font-size="16" style="fill:#a447b0" text-anchor="end">3V3</text>
+<path d="M1002 295 L1030 295" stroke="#087c94" stroke-width="2" fill="none"/>
+<text x="1042" y="301" font-size="17" style="fill:#172637" text-anchor="start">SDA</text>
+<text x="995" y="301" font-size="16" style="fill:#087c94" text-anchor="end">SDA</text>
+<path d="M1002 335 L1030 335" stroke="#087c94" stroke-width="2" fill="none"/>
+<text x="1042" y="341" font-size="17" style="fill:#172637" text-anchor="start">SCL</text>
+<text x="995" y="341" font-size="16" style="fill:#087c94" text-anchor="end">SCL</text>
+<path d="M1002 375 L1030 375" stroke="#263446" stroke-width="2" fill="none"/>
+<text x="1042" y="381" font-size="17" style="fill:#172637" text-anchor="start">GND</text>
+<text x="995" y="381" font-size="16" style="fill:#263446" text-anchor="end">GND</text>
+<path d="M1370 255 L1398 255" stroke="#a447b0" stroke-width="2" fill="none"/>
+<text x="1358" y="261" font-size="17" style="fill:#172637" text-anchor="end">VDDIO</text>
+<text x="1405" y="261" font-size="16" style="fill:#a447b0" text-anchor="start">3V3</text>
+<path d="M1370 295 L1398 295" stroke="#a447b0" stroke-width="2" fill="none"/>
+<text x="1358" y="301" font-size="17" style="fill:#172637" text-anchor="end">CS</text>
+<text x="1405" y="301" font-size="16" style="fill:#a447b0" text-anchor="start">3V3</text>
+<path d="M1370 335 L1398 335" stroke="#263446" stroke-width="2" fill="none"/>
+<text x="1358" y="341" font-size="17" style="fill:#172637" text-anchor="end">AD0 / SDO</text>
+<text x="1405" y="341" font-size="16" style="fill:#263446" text-anchor="start">GND</text>
+<text x="1200" y="423" font-size="15" style="fill:#172637" text-anchor="middle">INT, FSYNC, EDA, ECL: unconnected</text>
+<text x="1200" y="447" font-size="15" style="fill:#172637" text-anchor="middle">Use onboard I²C pull-ups to 3V3.</text>
+<rect x="1030" y="520" width="340" height="255" rx="9" fill="#f6f1fc" stroke="#172637" stroke-width="2"/>
+<text x="1200.0" y="552" font-size="23" style="fill:#172637" text-anchor="middle">DRV8825 / LEFT</text>
+<text x="1200.0" y="576" font-size="15" style="fill:#172637" text-anchor="middle">Pololu-style breakout carrier</text>
+<path d="M1002 605 L1030 605" stroke="#d13b32" stroke-width="2" fill="none"/>
+<text x="1042" y="611" font-size="17" style="fill:#172637" text-anchor="start">VMOT</text>
+<text x="995" y="611" font-size="16" style="fill:#d13b32" text-anchor="end">12V</text>
+<path d="M1002 645 L1030 645" stroke="#263446" stroke-width="2" fill="none"/>
+<text x="1042" y="651" font-size="17" style="fill:#172637" text-anchor="start">GND (both pins)</text>
+<text x="995" y="651" font-size="16" style="fill:#263446" text-anchor="end">GND</text>
+<path d="M1002 685 L1030 685" stroke="#087c94" stroke-width="2" fill="none"/>
+<text x="1042" y="691" font-size="17" style="fill:#172637" text-anchor="start">STEP</text>
+<text x="995" y="691" font-size="16" style="fill:#087c94" text-anchor="end">STEP_L</text>
+<path d="M1002 725 L1030 725" stroke="#087c94" stroke-width="2" fill="none"/>
+<text x="1042" y="731" font-size="17" style="fill:#172637" text-anchor="start">DIR</text>
+<text x="995" y="731" font-size="16" style="fill:#087c94" text-anchor="end">DIR_L</text>
+<path d="M1370 605 L1398 605" stroke="#a447b0" stroke-width="2" fill="none"/>
+<text x="1358" y="611" font-size="17" style="fill:#172637" text-anchor="end">RESET + SLEEP</text>
+<text x="1405" y="611" font-size="16" style="fill:#a447b0" text-anchor="start">3V3</text>
+<path d="M1370 645 L1398 645" stroke="#263446" stroke-width="2" fill="none"/>
+<text x="1358" y="651" font-size="17" style="fill:#172637" text-anchor="end">ENABLE</text>
+<text x="1405" y="651" font-size="16" style="fill:#263446" text-anchor="start">GND</text>
+<path d="M1370 685 L1398 685" stroke="#263446" stroke-width="2" fill="none"/>
+<text x="1358" y="691" font-size="17" style="fill:#172637" text-anchor="end">M0 + M1 + M2</text>
+<text x="1405" y="691" font-size="16" style="fill:#263446" text-anchor="start">GND</text>
+<text x="1200" y="759" font-size="15" style="fill:#172637" text-anchor="middle">FAULT: unconnected • full-step mode</text>
+<text x="755" y="583" font-size="17" style="fill:#172637" text-anchor="start">C1</text>
+<text x="805" y="599" font-size="16" style="fill:#d13b32" text-anchor="start">12V</text>
+<path d="M785 590 L785 621" stroke="#d13b32" stroke-width="2" fill="none"/>
+<path d="M769 621 L801 621" stroke="#64748b" stroke-width="2" fill="none"/>
+<path d="M769 630 L801 630" stroke="#64748b" stroke-width="2" fill="none"/>
+<path d="M785 630 L785 660" stroke="#64748b" stroke-width="2" fill="none"/>
+<text x="755" y="617" font-size="18" style="fill:#172637" text-anchor="start">+</text>
+<text x="805" y="659" font-size="16" style="fill:#172637" text-anchor="start">GND</text>
+<text x="700" y="690" font-size="17" style="fill:#172637" text-anchor="start">100 µF / 25 V</text>
+<text x="700" y="712" font-size="14" style="fill:#172637" text-anchor="start">Close to VMOT / GND</text>
+<rect x="1030" y="805" width="340" height="255" rx="9" fill="#f6f1fc" stroke="#172637" stroke-width="2"/>
+<text x="1200.0" y="837" font-size="23" style="fill:#172637" text-anchor="middle">DRV8825 / RIGHT</text>
+<text x="1200.0" y="861" font-size="15" style="fill:#172637" text-anchor="middle">Pololu-style breakout carrier</text>
+<path d="M1002 890 L1030 890" stroke="#d13b32" stroke-width="2" fill="none"/>
+<text x="1042" y="896" font-size="17" style="fill:#172637" text-anchor="start">VMOT</text>
+<text x="995" y="896" font-size="16" style="fill:#d13b32" text-anchor="end">12V</text>
+<path d="M1002 930 L1030 930" stroke="#263446" stroke-width="2" fill="none"/>
+<text x="1042" y="936" font-size="17" style="fill:#172637" text-anchor="start">GND (both pins)</text>
+<text x="995" y="936" font-size="16" style="fill:#263446" text-anchor="end">GND</text>
+<path d="M1002 970 L1030 970" stroke="#087c94" stroke-width="2" fill="none"/>
+<text x="1042" y="976" font-size="17" style="fill:#172637" text-anchor="start">STEP</text>
+<text x="995" y="976" font-size="16" style="fill:#087c94" text-anchor="end">STEP_R</text>
+<path d="M1002 1010 L1030 1010" stroke="#087c94" stroke-width="2" fill="none"/>
+<text x="1042" y="1016" font-size="17" style="fill:#172637" text-anchor="start">DIR</text>
+<text x="995" y="1016" font-size="16" style="fill:#087c94" text-anchor="end">DIR_R</text>
+<path d="M1370 890 L1398 890" stroke="#a447b0" stroke-width="2" fill="none"/>
+<text x="1358" y="896" font-size="17" style="fill:#172637" text-anchor="end">RESET + SLEEP</text>
+<text x="1405" y="896" font-size="16" style="fill:#a447b0" text-anchor="start">3V3</text>
+<path d="M1370 930 L1398 930" stroke="#263446" stroke-width="2" fill="none"/>
+<text x="1358" y="936" font-size="17" style="fill:#172637" text-anchor="end">ENABLE</text>
+<text x="1405" y="936" font-size="16" style="fill:#263446" text-anchor="start">GND</text>
+<path d="M1370 970 L1398 970" stroke="#263446" stroke-width="2" fill="none"/>
+<text x="1358" y="976" font-size="17" style="fill:#172637" text-anchor="end">M0 + M1 + M2</text>
+<text x="1405" y="976" font-size="16" style="fill:#263446" text-anchor="start">GND</text>
+<text x="1200" y="1044" font-size="15" style="fill:#172637" text-anchor="middle">FAULT: unconnected • full-step mode</text>
+<text x="755" y="868" font-size="17" style="fill:#172637" text-anchor="start">C2</text>
+<text x="805" y="884" font-size="16" style="fill:#d13b32" text-anchor="start">12V</text>
+<path d="M785 875 L785 906" stroke="#d13b32" stroke-width="2" fill="none"/>
+<path d="M769 906 L801 906" stroke="#64748b" stroke-width="2" fill="none"/>
+<path d="M769 915 L801 915" stroke="#64748b" stroke-width="2" fill="none"/>
+<path d="M785 915 L785 945" stroke="#64748b" stroke-width="2" fill="none"/>
+<text x="755" y="902" font-size="18" style="fill:#172637" text-anchor="start">+</text>
+<text x="805" y="944" font-size="16" style="fill:#172637" text-anchor="start">GND</text>
+<text x="700" y="975" font-size="17" style="fill:#172637" text-anchor="start">100 µF / 25 V</text>
+<text x="700" y="997" font-size="14" style="fill:#172637" text-anchor="start">Close to VMOT / GND</text>
+<text x="60" y="925" font-size="20" style="fill:#172637" text-anchor="start">MOTOR CONNECTIONS (one bipolar stepper per driver)</text>
+<text x="60" y="959" font-size="18" style="fill:#172637" text-anchor="start">A1 + A2 → coil A; B1 + B2 → coil B.</text>
+<text x="60" y="989" font-size="17" style="fill:#172637" text-anchor="start">Carrier labels may instead read 1A / 1B and 2A / 2B.</text>
+<text x="60" y="1019" font-size="17" style="fill:#172637" text-anchor="start">Each pair must connect to the two ends of one winding.</text>
+<path d="M60 1090 L1540 1090" stroke="#d1dae4" stroke-width="2" fill="none"/>
+<text x="60" y="1121" font-size="17" style="fill:#172637" text-anchor="start">* GPIO 25 / 26 are proposed for motor 2; current firmware controls only GPIO 23 / 5.</text>
+<text x="60" y="1149" font-size="17" style="fill:#172637" text-anchor="start">All grounds share a common return. Route motor supply currents directly back to the supply.</text>
+<text x="60" y="1177" font-size="17" style="fill:#172637" text-anchor="start">Set each driver current limit for its motor. Confirm the ESP32 board accepts 5 V at its power input; avoid USB back-feed.</text>
+</svg>
