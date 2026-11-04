@@ -21,3 +21,5 @@
 ## Block diagram
 
 ![Block diagram for how components will be connected](images/balancing_robot_block_diagram.drawio.svg)
+
+The [detailed circuit diagram](assets/balance_robot_circuit.svg) shows the full net connections. MPU9250 SDA/SCL use GPIO 21/23; motor 1 STEP/DIR use GPIO 4/16 and motor 2 use GPIO 5/18. Both DRV8825s use 1/8 stepping (M0 + M1 to 3V3; M2 to GND). See the [handover notes](05-development-handover.md) for the firmware microstep setting that must match this wiring.
