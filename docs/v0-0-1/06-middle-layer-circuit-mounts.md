@@ -31,7 +31,7 @@ The circular spacers extend 0.9 mm beyond each end of the 70 mm shelf. They join
 
 The converter rests on four edge pads, leaving 7 mm of underside clearance. Route one zip tie across the converter through each left/right pair of slots and underneath the shelf. The 12 mm slot length permits moving each tie to avoid components. Slots suit narrow ties, e.g. 2.5 mm wide; check the actual tie thickness. Converter component positions and underside solder layout were not supplied, so verify pad contact and tie routing against the actual circuit before tightening. The converter is removed by releasing or cutting its ties.
 
-The existing cable slots, wheel geometry and motor interfaces are retained. A separate [five-part modular version](07-modular-chassis.md) now preserves these mounts while adding tab joints, captive nuts and battery slots. Its new side nut bosses require checking local underside-component clearance.
+The existing cable slots, wheel geometry and motor interfaces are retained. A separate [five-part modular version](07-modular-chassis.md) now preserves these mounts while adding tab joints, captive nuts and battery slots. The modular middle plate has since been [revised to M2 perfboard fasteners](08-bolted-middle-plate.md), and the sensor now mounts beneath the [protected battery top deck](09-protected-battery-top.md). Its side nut bosses require checking local underside-component clearance. The press-fit dimensions on this page describe the original one-piece chassis.
 
 ## Files and validation
 

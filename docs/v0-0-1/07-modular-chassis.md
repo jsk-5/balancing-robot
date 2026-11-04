@@ -2,7 +2,7 @@
 
 ![Exploded modular chassis](../../models/blender/balance_robot_modular_exploded.png)
 
-The chassis is split into **left and right side panels, base, middle electronics shelf and top battery plate**. Each side panel retains its two corner pillars. Motor interfaces, wheel clearance, tested perfboard pins and converter supports/zip-tie slots are retained. The assembled outer dimensions remain 161 × 71.8 × 150 mm, including the small perfboard-spacer overhangs.
+The chassis is split into **left and right side panels, base, middle electronics shelf and top battery plate**. Each side panel retains its two corner pillars. Motor interfaces, wheel clearance and converter supports/zip-tie slots are retained. The [revised middle plate](08-bolted-middle-plate.md) replaces the perfboard pins with M2 bolts/nuts. The [revised top assembly](09-protected-battery-top.md) holds the battery with two zip ties and mounts the MPU9250 beneath the top deck. The frame remains 161 × 71.8 × 150 mm; the battery sits above it on a 2 mm cushioning pad.
 
 This is a new modular version; the original one-piece files remain available. Use the `balance_robot_modular_*` files for this assembly.
 
@@ -45,36 +45,34 @@ The design uses **six M4 bolts and six standard M4 hex nuts**, two bolts per hor
 
 The existing side walls are only 3 mm thick, so a 4 mm head could not safely be recessed into them alone. The added inward blocks provide a proper flat head seat; matching reliefs in the plates accommodate these blocks. The nut position is moved inwards to suit the full 16 mm shank without an exposed screw tip. Flush heads preserve the model's nominal wheel clearance. Do not add a washer under the head without rechecking recess depth and engagement.
 
-## Battery attachment
+## Battery attachment and protected sensor
 
-The top supports a **140 × 45 × 20 mm LiPo**, centred with its 140 mm length along chassis X and 45 mm depth along Y. It occupies X = −70…+70 and Y = −22.5…+22.5 mm; its top is nominally Z = 170 mm before padding.
+The [top design](09-protected-battery-top.md) supports a **140 × 45 × 20 mm battery envelope** directly on a 2 mm pad. Two 4.5 mm zip ties pass through four rounded 6 × 3 mm slots at X = ±40, Y = ±26 mm. No cradle or guard hoops are required.
 
-Four new **8 × 3 mm rounded slots** are centred at X = −40 / +40, Y = −25.5 / +25.5 mm. Use one zip tie through each front/rear pair, forming two loops 80 mm apart around the battery's 45 × 20 mm section and the top plate. The slot length accommodates typical 4.8 mm-wide ties. Allow enough tie length for the approximately 150 mm loop plus the locking head and tail; 200 mm ties provide room. The four original round holes are retained as auxiliary attachment holes.
-
-Use a thin cushioning pad between the battery and plastic and keep ties snug without squeezing the pouch. Battery leads and connectors are not included in the dimensions; route them clear of the ties and wheels.
+Two M3 × 12 mm bolts and M3 nuts secure the SparkFun MPU9250 beneath the deck, centred at X = 0, Y = −18 mm, inside the frame. The sensor nuts load sideways into blind bosses; the battery-facing surface remains smooth. See the linked notes for print orientations, nut access and connector clearance.
 
 ## Full-part files and orientation
 
-All STLs already lie on Z = 0 in their intended print orientation. The layout preview shows separate parts, not a requirement to print all five simultaneously.
+All STLs already lie on Z = 0 in their intended print orientation. The layout preview shows separate parts, not a requirement to print them simultaneously.
 
 | Part | STL | Printed bounding box, mm | Face on bed |
 |---|---|---|---|
 | Left side | [left side](../../models/stl/balance_robot_modular_left_side.stl) | 150 × 70 × 10 | Outer face |
 | Right side | [right side](../../models/stl/balance_robot_modular_right_side.stl) | 150 × 70 × 10 | Outer face |
 | Base | [base](../../models/stl/balance_robot_modular_base.stl) | 159 × 70 × 11 | Underside |
-| Middle | [middle](../../models/stl/balance_robot_modular_middle.stl) | 159 × 71.8 × 15.01 | Underside; pins upward |
-| Top | [top](../../models/stl/balance_robot_modular_top.stl) | 159 × 70 × 11 | Battery-facing outer face; nut bosses upward |
+| Middle | [middle](../../models/stl/balance_robot_modular_middle.stl) | 159 × 71.8 × 12 | Underside; shoulders upward |
+| Top | [top](../../models/stl/balance_robot_modular_top.stl) | 159 × 70 × 13 | Battery-facing outer face; bosses upward |
 
 ![Print orientations](../../models/blender/balance_robot_modular_print_layout.png)
 
-[Editable modular Blender project](../../models/blender/balance_robot_modular_chassis.blend) includes assembled, exploded, print-layout and coupon scenes. A [separate fit-test Blender file](../../models/blender/balance_robot_joint_fit_test.blend) is also provided. The [generation script](../../models/scripts/balance_robot_modular_chassis.py) reproduces the parts from the one-piece chassis with circuit mounts.
+[Editable modular Blender project](../../models/blender/balance_robot_modular_chassis.blend) includes assembled, exploded, print-layout, coupon, middle-plate circuit-layout and zip-tie battery/sensor scenes. A [separate fit-test Blender file](../../models/blender/balance_robot_joint_fit_test.blend) is also provided. The [generation script](../../models/scripts/balance_robot_modular_chassis.py) reproduces the parts from the one-piece chassis with circuit mounts.
 
 ## Assembly and checks
 
 Load the nuts before attaching circuits; the top plate's nut slots face downward in the assembled robot. Hold those nuts in place until their screws engage. Attach the three plates loosely to one side, then bring the other side onto all six tabs and fit its three screws. Tighten progressively while keeping the frame square. Install the motors and wheels after the frame is assembled, since the wheels obstruct access to some screw heads.
 
-Removing a shelf requires loosening/removing a side panel to release its locating tabs; it is not a slide-out shelf. The perfboards still lift off their existing pins independently.
+Removing a shelf requires loosening/removing a side panel to release its locating tabs; it is not a slide-out shelf. Each perfboard lifts off independently after removing its four M2 bolts. See the [bolted-mount notes](08-bolted-middle-plate.md) for the circuit hardware and sensor position.
 
-The script checks all five parts and both coupon pieces are connected, closed manifold meshes with outward normals; all ten assembled part-pair intersection volumes are zero. It checks the six screw/head and nut envelopes, eight perfboard pin heights, four converter supports, four converter tie slots, battery footprint samples and four battery slots. The modular parts were also checked against the existing motor and wheel reference meshes with no positive-volume interference. STL files were checked for valid triangle counts and bed placement.
+The script checks all five chassis parts and both coupon pieces are connected, closed manifold meshes with outward normals; all 10 assembled part-pair intersection volumes are zero. It checks the six screw/head and nut envelopes, eight M2 perfboard bolt/nut paths, two M3 sensor bolt/nut paths, nut-loading access, board seating heights and bare-board envelopes, four converter supports, four converter tie slots, battery/pad envelopes, continuous zip-tie routes and four battery slots. The modular parts were also checked against the existing motor and wheel reference meshes with no positive-volume interference. STL files were checked for valid triangle counts and bed placement.
 
-These are geometric checks, not a load or print test. The hardware coupon, frame stiffness and full assembly fit still need physical verification. New middle-shelf nut bosses rise to Z = 83.5 mm, leaving only 1 mm below the Z = 84.5 mm board seating plane locally near each side at Y = −6…+6 mm. Check underside components and solder joints there. The base bosses stop at Z = 11 mm, 2 mm below the modelled motors. Top bosses project down to Z = 139 mm; account for them when routing wires and checking component heights.
+These are geometric checks, not a load or print test. The hardware coupon, frame stiffness and full assembly fit still need physical verification. New middle-shelf nut bosses rise to Z = 83.5 mm, leaving only 1 mm below the Z = 84.5 mm board seating plane locally near each side at Y = −6…+6 mm. Check underside components and solder joints there. The base bosses stop at Z = 11 mm, 2 mm below the modelled motors. Top chassis-joint bosses project down to Z = 139 mm; sensor shoulders reach Z = 137 mm and its screw heads reach Z = 132.4 mm. Account for these when routing wires and checking component heights.

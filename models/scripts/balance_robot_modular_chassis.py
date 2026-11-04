@@ -1,4 +1,4 @@
-"""Build five modular chassis parts and a two-piece joint coupon from the source.
+"""Build the modular chassis with zip-tie battery mounting and an underside IMU.
 
 Blender --background --python models/scripts/balance_robot_modular_chassis.py
 All dimensions are mm. The one-piece source remains unchanged.
@@ -28,6 +28,32 @@ HEAD_DEPTH = 4.2  # 4 mm head recessed by 0.2 mm
 SHANK_LENGTH = 16.0
 PANEL_BOSS_INNER_X = 73.5
 PARTS = [('base', 0.0, 6.0, 1), ('middle', 72.5, 5.0, 1), ('top', 150.0, 5.0, -1)]
+SHELF_BOTTOM = 72.5
+SHELF_TOP = 77.5
+BOARD_SEATING_Z = 84.5
+PERFBOARD_CENTERS_X = (-43.0, 11.0)
+PERFBOARD_HOLE_SPACING = (45.8, 65.8)
+M2_BORE = 2.3
+M2_NUT_AF = 4.3
+M2_NUT_DEPTH = 1.8
+M3_BORE = 3.4
+M3_NUT_AF = 5.7
+M3_NUT_DEPTH = 2.6
+# SparkFun SEN-13762 Eagle board: STANDOFF1/2 at (14.224, 2.794/14.986).
+# Rotate the PCB so its mounting strip faces the chassis and the sensor faces front.
+IMU_HOLE_SPACING = 12.192
+IMU_HOLE_Y = -12.285
+IMU_BOARD_WIDTH = 17.78
+IMU_BOARD_DEPTH = 17.018
+IMU_REAR_Y = IMU_HOLE_Y + 2.794
+IMU_FRONT_Y = IMU_REAR_Y - IMU_BOARD_DEPTH
+IMU_CONTACT_Z = 137.0
+IMU_NUT_BOTTOM = 144.6
+IMU_NUT_TOP = 147.2
+TIE_Y = 26.0
+TIE_WIDTH = 4.5
+TIE_SLOT_LENGTH = 6.0
+TIE_SLOT_WIDTH = 3.0
 
 
 def mesh_object(name, vertices, faces):
@@ -59,6 +85,8 @@ def boolean(target, operand, operation='DIFFERENCE'):
 
 
 def copy_mesh(source, name):
+    # Newly linked library objects may still have an unevaluated identity matrix.
+    bpy.context.view_layer.update()
     obj = bpy.data.objects.new(name, source.data.copy())
     bpy.context.scene.collection.objects.link(obj)
     obj.matrix_world = source.matrix_world.copy()
@@ -68,6 +96,51 @@ def copy_mesh(source, name):
     obj.data.transform(obj.matrix_world)
     obj.matrix_world.identity()
     return obj
+
+
+def z_prism(name, ring, bottom, top):
+    n = len(ring)
+    vertices = [(x, y, z) for z in (bottom, top) for x, y in ring]
+    faces = [tuple(reversed(range(n))), tuple(range(n, 2*n))]
+    faces += [(i, (i+1)%n, (i+1)%n+n, i+n) for i in range(n)]
+    return mesh_object(name, vertices, faces)
+
+
+def z_cylinder(name, x, y, bottom, top, diameter, segments=64):
+    ring = [(x+diameter/2*math.cos(i*math.tau/segments),
+             y+diameter/2*math.sin(i*math.tau/segments)) for i in range(segments)]
+    return z_prism(name, ring, bottom, top)
+
+
+def z_hex(name, x, y, bottom, top, across_flats):
+    radius = across_flats/math.sqrt(3)
+    ring = [(x+radius*math.cos(i*math.tau/6),
+             y+radius*math.sin(i*math.tau/6)) for i in range(6)]
+    return z_prism(name, ring, bottom, top)
+
+
+def perfboard_holes():
+    for cx in PERFBOARD_CENTERS_X:
+        for x in (cx-PERFBOARD_HOLE_SPACING[0]/2, cx+PERFBOARD_HOLE_SPACING[0]/2):
+            for y in (-PERFBOARD_HOLE_SPACING[1]/2, PERFBOARD_HOLE_SPACING[1]/2):
+                yield x, y
+
+
+def bolt_mount(plate, x, y, bore, nut_af, nut_depth):
+    boolean(plate, z_cylinder('Vertical bolt clearance', x, y,
+                             SHELF_BOTTOM-1, BOARD_SEATING_Z+1, bore))
+    boolean(plate, z_hex('Underside nut loading pocket', x, y,
+                        SHELF_BOTTOM-.1, SHELF_BOTTOM+nut_depth, nut_af))
+
+
+def middle_bolted_mounts(plate):
+    # Trim the press-fit pins exactly to the existing 7 mm shoulder seating plane.
+    boolean(plate, box('Remove perfboard pins',
+                       ((-78, -37, BOARD_SEATING_Z), (78, 37, 90))))
+    for x, y in perfboard_holes():
+        bolt_mount(plate, x, y, M2_BORE, M2_NUT_AF, M2_NUT_DEPTH)
+    plate['circuit_mounts'] = 'Eight M2 bores and underside nut pockets; IMU moved beneath top deck'
+    plate['board_seating_z_mm'] = BOARD_SEATING_Z
 
 
 def x_prism(name, sign, sections):
@@ -135,14 +208,15 @@ def panel_joint(panel, sign, outer_z, thickness, direction):
 
 def battery_slot(x,y):
     ring=[]
-    for cx,start in ((x+2.5,-math.pi/2),(x-2.5,math.pi/2)):
-        ring.extend((cx+1.5*math.cos(start+i*math.pi/24),
-                     y+1.5*math.sin(start+i*math.pi/24)) for i in range(25))
+    for cx,start in ((x+(TIE_SLOT_LENGTH-TIE_SLOT_WIDTH)/2,-math.pi/2),
+                     (x-(TIE_SLOT_LENGTH-TIE_SLOT_WIDTH)/2,math.pi/2)):
+        ring.extend((cx+TIE_SLOT_WIDTH/2*math.cos(start+i*math.pi/24),
+                     y+TIE_SLOT_WIDTH/2*math.sin(start+i*math.pi/24)) for i in range(25))
     n=len(ring)
     vertices=[(a,b,z) for z in (144,151) for a,b in ring]
     faces=[tuple(reversed(range(n))),tuple(range(n,2*n))]
     faces += [(i,(i+1)%n,(i+1)%n+n,i+n) for i in range(n)]
-    return mesh_object('Battery tie slot 8x3 mm',vertices,faces)
+    return mesh_object('Battery zip-tie slot 6x3 mm',vertices,faces)
 
 
 def validate(obj):
@@ -181,11 +255,31 @@ def verify_features(parts):
     from mathutils.bvhtree import BVHTree
     bm=bmesh.new();bm.from_mesh(parts['middle'].data)
     tree=BVHTree.FromBMesh(bm)
-    for cx in (-43,11):
-        for x in (cx-22.9,cx+22.9):
-            for y in (-32.9,32.9):
-                hit=tree.ray_cast(Vector((x,y,95)),Vector((0,0,-1)),30)[0]
-                assert hit is not None and abs(hit.z-87.5)<.01, 'Perfboard pin changed'
+    mount_groups = [(list(perfboard_holes()), M2_BORE, M2_NUT_DEPTH, 2.0, 4.0, 1.6, 3.8)]
+    for holes, bore, pocket_depth, shank, nut_af, nut_height, head in mount_groups:
+        for x, y in holes:
+            assert tree.ray_cast(Vector((x,y,95)),Vector((0,0,-1)),30)[0] is None, 'Blocked circuit bolt bore'
+            hit=tree.ray_cast(Vector((x+bore/2+.3,y,95)),Vector((0,0,-1)),30)[0]
+            assert hit is not None and abs(hit.z-BOARD_SEATING_Z)<.01, 'Incorrect shoulder height'
+            roof=SHELF_BOTTOM+pocket_depth
+            nut=z_hex('Circuit nut envelope',x,y,roof-nut_height,roof,nut_af)
+            # Insertion from below must be unobstructed, including the pocket roof.
+            loading=z_hex('Nut insertion envelope',x,y,SHELF_BOTTOM-4,roof,nut_af)
+            # 14 mm bolts and 1.6 mm board are design assumptions, not measured hardware.
+            top=BOARD_SEATING_Z+1.6
+            screw=z_cylinder('Circuit 14 mm bolt envelope',x,y,top-14,top,shank)
+            boolean(screw,z_cylinder('Circuit bolt head envelope',x,y,top-.01,top+3,head),'UNION')
+            for hardware in (nut, loading, screw):
+                for target in parts.values():
+                    assert overlap_volume(target,hardware)<.001, 'Circuit hardware interference'
+                bpy.data.objects.remove(hardware,do_unlink=True)
+    # Bare perfboard envelopes establish seating clearance.
+    board_bounds=[(cx-25,-35,cx+25,35) for cx in PERFBOARD_CENTERS_X]
+    for x0,y0,x1,y1 in board_bounds:
+        board=box('Bare PCB envelope',((x0,y0,BOARD_SEATING_Z),(x1,y1,BOARD_SEATING_Z+1.6)))
+        for target in parts.values():
+            assert overlap_volume(target,board)<.001, 'PCB interference'
+        bpy.data.objects.remove(board,do_unlink=True)
     for x in (42.5,67.5):
         for y in (-25.5,25.5):
             hit=tree.ray_cast(Vector((x,y,95)),Vector((0,0,-1)),30)[0]
@@ -212,7 +306,7 @@ def verify_features(parts):
     bm=bmesh.new();bm.from_mesh(parts['top'].data)
     tree=BVHTree.FromBMesh(bm)
     for x in (-40,40):
-        for y in (-25.5,25.5):
+        for y in (-TIE_Y,TIE_Y):
             assert tree.ray_cast(Vector((x,y,151)),Vector((0,0,-1)),7)[0] is None, 'Blocked battery slot'
     # Sample the complete rectangular battery contact footprint, including its perimeter.
     for x in range(-70,71,5):
@@ -220,7 +314,8 @@ def verify_features(parts):
             hit=tree.ray_cast(Vector((x,y,151)),Vector((0,0,-1)),2)[0]
             assert hit is not None and abs(hit.z-150)<.01, 'Battery extends beyond top plate'
     bm.free()
-    print('Circuit mounts preserved; six hardware paths clear; battery footprint and four tie slots checked.')
+    print('Eight M2 bolt/nut paths and underside nut insertion clear; perfboard envelopes clear;')
+    print('six chassis hardware paths clear; converter supports/slots and battery footprint/slots checked.')
 
 
 def print_matrix(obj, kind):
@@ -267,6 +362,164 @@ def render(scene, path, position, target, scale):
     bpy.ops.render.render(write_still=True)
 
 
+def middle_preview(plate):
+    scene = bpy.data.scenes.new('Middle plate - bolted circuit layout')
+    bpy.context.window.scene = scene
+    copy_mesh(plate, 'Middle plate detail')
+    setup_scene(scene)
+    render(scene, ROOT/'models/blender/balance_robot_modular_middle_preview.png',
+           (120,-180,230), (0,-8,78), 200)
+    render(scene, ROOT/'models/blender/balance_robot_modular_middle_underside.png',
+           (120,-180,-90), (0,-8,77), 200)
+    # Preview-only wire outlines, never included in the STL.
+    layouts = [(cx-25,-35,cx+25,35,f'PERFBOARD {i+1}\n50 x 70 mm',(.2,.85,.4,1),3)
+               for i,cx in enumerate(PERFBOARD_CENTERS_X)]
+    layouts += [(41,-32,69,32,'CONVERTER\n28 x 64 mm',(.95,.65,.15,1),2.6)]
+    label_material=bpy.data.materials.new('Circuit layout labels')
+    label_material.diffuse_color=(.95,.95,.95,1)
+    for x0,y0,x1,y1,label,color,size in layouts:
+        mat=bpy.data.materials.new(label+' reference');mat.diffuse_color=color
+        curve=bpy.data.curves.new(label+' outline','CURVE');curve.dimensions='3D'
+        curve.bevel_depth=.18;curve.bevel_resolution=2
+        spline=curve.splines.new('POLY');spline.points.add(3);spline.use_cyclic_u=True
+        for point, (x,y) in zip(spline.points,[(x0,y0),(x1,y0),(x1,y1),(x0,y1)]):
+            point.co=(x,y,BOARD_SEATING_Z+.2,1)
+        outline=bpy.data.objects.new(label+' reference only',curve)
+        scene.collection.objects.link(outline);curve.materials.append(mat)
+        font=bpy.data.curves.new(label,'FONT');font.body=label;font.size=size
+        font.align_x='CENTER';font.align_y='CENTER'
+        text=bpy.data.objects.new(label+' label',font);scene.collection.objects.link(text)
+        text.location=((x0+x1)/2,(y0+y1)/2,BOARD_SEATING_Z+.3)
+        font.materials.append(label_material)
+    render(scene, ROOT/'models/blender/balance_robot_modular_middle_layout.png',
+           (0,-8,300), (0,-8,78), 184)
+    return scene
+
+
+def protected_top(plate):
+    """Keep a smooth battery face; fit a recessed underside IMU and zip-tie slots."""
+    for x in (-40,40):
+        for y in (-TIE_Y,TIE_Y):
+            boolean(plate,battery_slot(x,y))
+    for sign in (-1,1):
+        x=sign*IMU_HOLE_SPACING/2
+        boolean(plate,z_cylinder('IMU contact shoulder',x,IMU_HOLE_Y,IMU_CONTACT_Z,142.7,5.4),'UNION')
+        boolean(plate,box('IMU nut housing',((x-4.5,IMU_HOLE_Y-4.5,142.6),
+                                            (x+4.5,IMU_HOLE_Y+4.5,145.1))),'UNION')
+        boolean(plate,z_cylinder('Blind IMU screw bore',x,IMU_HOLE_Y,136,147.8,M3_BORE))
+        boolean(plate,z_hex('Captive IMU nut seat',x,IMU_HOLE_Y,IMU_NUT_BOTTOM,IMU_NUT_TOP,M3_NUT_AF))
+        # Nuts slide horizontally from the outside; the 5.7 mm channel holds their flats.
+        a,b=sorted((x,x+sign*8))
+        boolean(plate,box('Side nut loading channel',((a,IMU_HOLE_Y-M3_NUT_AF/2,IMU_NUT_BOTTOM),
+                                                      (b,IMU_HOLE_Y+M3_NUT_AF/2,IMU_NUT_TOP))))
+    plate['battery_mm']='140 x 45 x 20 envelope on 2 mm pad; two 4.5 mm zip ties in 6 x 3 mm slots'
+    plate['imu_mount']='SparkFun SEN-13762 underneath, centre X=0 Y=-18; M3x12 from below; side-loaded nuts'
+
+
+def soften_edges(obj,amount=.6):
+    bpy.context.view_layer.objects.active=obj
+    modifier=obj.modifiers.new('Rounded exposed edges','BEVEL')
+    modifier.width=amount;modifier.segments=3
+    bpy.ops.object.modifier_apply(modifier=modifier.name)
+
+
+def verify_protected_top(parts):
+    top=parts['top']
+    targets=list(parts.values())
+    def clear(envelope,label):
+        for target in targets:
+            overlap=overlap_volume(target,envelope)
+            assert overlap<.001, (label,target.name,overlap)
+        bpy.data.objects.remove(envelope,do_unlink=True)
+    battery=box('Maximum battery envelope',((-70,-22.5,152),(70,22.5,172)))
+    clear(battery,'Battery clearance')
+    padding=box('Two mm cushioning pad',((-70,-22.5,150),(70,22.5,152)))
+    clear(padding,'Padding clearance')
+    pcb=box('IMU PCB envelope',((-IMU_BOARD_WIDTH/2,IMU_FRONT_Y,IMU_CONTACT_Z-1.6),
+                               (IMU_BOARD_WIDTH/2,IMU_REAR_Y,IMU_CONTACT_Z)))
+    clear(pcb,'IMU PCB clearance')
+    # Electronics occupy the main part of the board, forward of its mounting strip.
+    components=box('IMU component clearance',((-8.89,IMU_FRONT_Y,IMU_CONTACT_Z),
+                                             (8.89,IMU_FRONT_Y+10.922,IMU_CONTACT_Z+5)))
+    clear(components,'IMU component clearance')
+    for sign in (-1,1):
+        x=sign*IMU_HOLE_SPACING/2
+        bolt=z_cylinder('M3x12 IMU screw',x,IMU_HOLE_Y,IMU_CONTACT_Z-1.6,IMU_CONTACT_Z+10.4,3)
+        boolean(bolt,z_cylinder('IMU screw head',x,IMU_HOLE_Y,IMU_CONTACT_Z-4.6,IMU_CONTACT_Z-1.59,5.5),'UNION')
+        clear(bolt,'IMU screw clearance')
+        clear(z_hex('IMU nut envelope',x,IMU_HOLE_Y,IMU_NUT_TOP-2.4,IMU_NUT_TOP,5.5),'IMU nut')
+        a,b=sorted((x,x+sign*8))
+        clear(box('IMU nut insertion',((a,IMU_HOLE_Y-2.75,IMU_NUT_TOP-2.4),
+                                       (b,IMU_HOLE_Y+2.75,IMU_NUT_TOP))),'IMU nut insertion')
+        # A screw bore must stop at 147.8, leaving 2.2 mm to the battery face.
+        hit=top.ray_cast(Vector((x,IMU_HOLE_Y,146.5)),Vector((0,0,1)),distance=4)
+        assert hit[0] and abs(hit[1].z-147.8)<.01,'IMU blind bore roof'
+    for x in (-40,40):clear(tie_envelope(x),'4.5 mm zip-tie route')
+    assert IMU_FRONT_Y>-27 and IMU_REAR_Y<0
+    print('Protected top checked: 140x45x20 battery + 2 mm pad; IMU PCB/component envelope;')
+    print('Two M3x12 blind sensor screws, side nut access and two 4.5 mm zip-tie routes.')
+
+
+def color_object(obj,color):
+    material=bpy.data.materials.new(obj.name+' material');material.diffuse_color=color
+    obj.data.materials.clear();obj.data.materials.append(material)
+    return obj
+
+
+def tie_envelope(x):
+    # 4.5 mm wide, nominal 1.5 mm thick band; locking head is reference-only.
+    outer=[(-26.75,143.5),(26.75,143.5),(26.75,150),(24,153),
+           (24,173.5),(-24,173.5),(-24,153),(-26.75,150)]
+    inner=[(-25.25,145),(25.25,145),(25.25,149.4),(22.5,152.4),
+           (22.5,172),(-22.5,172),(-22.5,152.4),(-25.25,149.4)]
+    band=x_prism('REFERENCE 4.5 mm zip tie',1,[(x-TIE_WIDTH/2,outer),(x+TIE_WIDTH/2,outer)])
+    boolean(band,x_prism('Zip-tie interior',1,[(x-TIE_WIDTH/2-.1,inner),(x+TIE_WIDTH/2+.1,inner)]))
+    return band
+
+
+def add_upper_references():
+    pad=color_object(box('REFERENCE cushioning pad',((-70,-22.5,150),(70,22.5,152))),(.06,.07,.08,1))
+    battery=color_object(box('REFERENCE GNB battery envelope 140x45x20',((-70,-22.5,152),(70,22.5,172))),(.8,.23,.12,1))
+    soften_edges(battery,1.5)
+    board=box('REFERENCE SparkFun MPU9250 PCB',((-8.89,IMU_FRONT_Y,IMU_CONTACT_Z-1.6),(8.89,IMU_REAR_Y,IMU_CONTACT_Z)))
+    for x in (-IMU_HOLE_SPACING/2,IMU_HOLE_SPACING/2):
+        boolean(board,z_cylinder('Reference PCB hole',x,IMU_HOLE_Y,IMU_CONTACT_Z-2,IMU_CONTACT_Z+1,3.302))
+    color_object(board,(.85,.08,.06,1))
+    color_object(box('REFERENCE MPU9250 chip',((-1.5,-23.1774,IMU_CONTACT_Z),(1.5,-20.1774,IMU_CONTACT_Z+1))),(.05,.05,.05,1))
+    # Zip ties wrap the battery and deck; head dimensions are illustrative only.
+    for x in (-40,40):
+        color_object(tie_envelope(x),(.05,.06,.07,1))
+        color_object(box('REFERENCE schematic zip-tie lock',((x-3.5,-18,172),(x+3.5,-11,177))),(.05,.06,.07,1))
+    for x in (-IMU_HOLE_SPACING/2,IMU_HOLE_SPACING/2):
+        bolt=z_cylinder('REFERENCE M3x12 IMU screw',x,IMU_HOLE_Y,IMU_CONTACT_Z-1.6,IMU_CONTACT_Z+10.4,3)
+        boolean(bolt,z_cylinder('IMU head',x,IMU_HOLE_Y,IMU_CONTACT_Z-4.6,IMU_CONTACT_Z-1.59,5.5),'UNION')
+        color_object(bolt,(.35,.38,.42,1))
+        color_object(z_hex('REFERENCE IMU nut',x,IMU_HOLE_Y,IMU_NUT_TOP-2.4,IMU_NUT_TOP,5.5),(.35,.38,.42,1))
+    # Cable direction is schematic; route actual leads clear of the wheels.
+    curve=bpy.data.curves.new('REFERENCE battery lead direction','CURVE');curve.dimensions='3D'
+    curve.bevel_depth=1.3;curve.bevel_resolution=3
+    spline=curve.splines.new('POLY');spline.points.add(3)
+    for p,co in zip(spline.points,[(69,0,160,1),(76,0,160,1),(76,12,159,1),(76,18,153,1)]):p.co=co
+    wire=bpy.data.objects.new('REFERENCE battery lead direction',curve);bpy.context.scene.collection.objects.link(wire)
+    color_object(wire,(.6,.08,.04,1))
+
+
+def protected_top_previews(parts):
+    upper=bpy.data.scenes.new('Top deck - battery and sensor');bpy.context.window.scene=upper
+    for name in ('top',):
+        copy_mesh(parts[name],name+' upper detail')
+    add_upper_references();setup_scene(upper)
+    render(upper,ROOT/'models/blender/balance_robot_protected_top.png',(185,-230,250),(0,0,155),200)
+    render(upper,ROOT/'models/blender/balance_robot_protected_top_underside.png',(120,-180,20),(0,-4,149),192)
+    # A close underside view shows the PCB mount and hidden battery-face fasteners.
+    render(upper,ROOT/'models/blender/balance_robot_protected_imu_detail.png',(42,-90,78),(0,-15,141),62)
+    loaded=bpy.data.scenes.new('Robot - zip-tie battery assembly');bpy.context.window.scene=loaded
+    for name,obj in parts.items():copy_mesh(obj,name+' loaded assembly')
+    add_upper_references();setup_scene(loaded)
+    render(loaded,ROOT/'models/blender/balance_robot_protected_assembly.png',(240,-340,230),(0,0,91),335)
+    return upper,loaded
+
+
 def main():
     scene=bpy.data.scenes.new('Modular chassis - assembled')
     bpy.context.window.scene=scene
@@ -295,11 +548,10 @@ def main():
             for y0,y1 in ((-36,-23.8),(23.8,36)):
                 boolean(obj,signed_box('Pillar clearance',sign,70.3,81,y0,y1,-1,151))
             plate_joint(obj,sign,outer,thickness,direction)
+        if name=='middle':
+            middle_bolted_mounts(obj)
         if name=='top':
-            for x in (-40,40):
-                for y in (-25.5,25.5):
-                    boolean(obj,battery_slot(x,y))
-            obj['battery_mm']='140 x 45 x 20, centred on top; two ties at X=-40,+40'
+            protected_top(obj)
         parts[name]=obj
     bpy.data.objects.remove(source,do_unlink=True)
     colors={'left_side':(.12,.34,.5,1),'right_side':(.12,.34,.5,1),
@@ -325,8 +577,11 @@ def main():
             bpy.data.objects.remove(check,do_unlink=True)
             assert overlap<.001, f'{a}/{b}: overlap {overlap} mm3'
     verify_features(parts)
+    verify_protected_top(parts)
     setup_scene(scene)
-    render(scene,ROOT/'models/blender/balance_robot_modular_assembled.png',(240,-340,220),(0,0,75),245)
+    render(scene,ROOT/'models/blender/balance_robot_modular_assembled.png',(240,-340,230),(0,0,89),335)
+    detail=middle_preview(parts['middle'])
+    upper,loaded=protected_top_previews(parts)
     # The fit test duplicates the same joint functions, tab pair and print orientations.
     fit=bpy.data.scenes.new('Joint fit test - print layout');bpy.context.window.scene=fit
     coupon_panel=box('joint_test_panel',((77.5,-26,68),(80.5,26,88)))
@@ -362,7 +617,7 @@ def main():
         if name=='base':copy.location.z=-20
         if name=='top':copy.location.z=25
     setup_scene(exploded)
-    render(exploded,ROOT/'models/blender/balance_robot_modular_exploded.png',(280,-380,255),(0,0,75),365)
+    render(exploded,ROOT/'models/blender/balance_robot_modular_exploded.png',(280,-380,285),(0,0,104),380)
     print_scene=bpy.data.scenes.new('Modular chassis - print orientations');bpy.context.window.scene=print_scene
     offsets={'left_side':(-90,-85),'right_side':(90,-85),'base':(-90,10),'middle':(90,10),'top':(0,105)}
     for name,obj in parts.items():
@@ -373,9 +628,9 @@ def main():
     render(print_scene,ROOT/'models/blender/balance_robot_modular_print_layout.png',(240,-340,450),(0,10,0),490)
     bpy.context.window.scene=scene
     bpy.data.libraries.write(str(ROOT/'models/blender/balance_robot_modular_chassis.blend'),
-                             {scene,exploded,print_scene,fit},fake_user=True)
+                             {scene,exploded,print_scene,fit,detail,upper,loaded},fake_user=True)
     bpy.data.libraries.write(str(ROOT/'models/blender/balance_robot_joint_fit_test.blend'),{fit},fake_user=True)
-    print('All five parts are manifold; all assembled pair intersections have zero volume.')
+    print('All printable parts are manifold; all assembled pair intersections have zero volume.')
     print(json.dumps(report,indent=2))
 
 
