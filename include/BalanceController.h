@@ -213,9 +213,9 @@ class PidController
 public:
     // PID output is acceleration, not velocity: steps/s^2/deg,
     // steps/s^2/(deg*s), and steps/s^2/(deg/s).
-    float kp = 1000;
-    float ki = 20;
-    float kd = 150;
+    float kp = 1400;
+    float ki = 100;
+    float kd = 70;
     float targetDeg = 0;
     float maxRateStepsS = 10000;
     float maxAccelerationStepsS2 = 30000;

@@ -155,6 +155,7 @@ void testRestoringAccelerationInSimplePendulum()
     PidController pid;
     // Fixed reference-plant gains, independent of the user's live tuning defaults.
     pid.kp = 2500;
+    pid.ki = 0;
     pid.kd = 150;
     constexpr float DT = 0.005f;
     float angleRad = 1 * DEG_TO_RAD_F;
