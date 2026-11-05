@@ -322,7 +322,7 @@ void testAutomaticRearmingAfterFalls()
     StartupArming startup;
     for (int attempt = 0; attempt < 3; attempt++)
     {
-        startup.onDisarm(true, true, 4);
+        startup.onDisarm(true, "fallen", 4);
         assert(startup.pending() && startup.owner() == 4);
         startup.observeLink(4, true);
         assert(!startup.consumeIfReady(false, 0, 900000, 500000)); // Still lying.
@@ -330,19 +330,57 @@ void testAutomaticRearmingAfterFalls()
         assert(startup.consumeIfReady(true, 900000, 1400000, 500000));
         assert(!startup.pending());
     }
-    startup.onDisarm(true, true, 4);
-    startup.onDisarm(false, false, 0); // stop/dump/fault revokes pending restart.
+    startup.onDisarm(true, "fallen", 4);
+    startup.onDisarm(false, "user_stop", 0); // stop/dump/fault revokes pending restart.
     assert(!startup.pending());
-    startup.onDisarm(true, false, 4); // A fault while armed is not a fall recovery.
+    startup.onDisarm(true, "imu_read_error", 4); // A fault while armed is not a fall recovery.
     assert(!startup.pending());
-    startup.onDisarm(false, true, 0); // Initial lying pose cannot authorize a start.
+    startup.onDisarm(false, "fallen", 0); // Initial lying pose cannot authorize a start.
     assert(!startup.pending());
-    startup.onDisarm(true, true, 4);
+    startup.onDisarm(true, "fallen", 4);
     startup.observeLink(5, true); // Preserve the original Bluetooth owner.
     assert(!startup.pending());
-    startup.onDisarm(true, true, 0); // Standalone recovery remains available.
+    startup.onDisarm(true, "fallen", 0); // Standalone recovery remains available.
     startup.observeLink(0, false);
     assert(startup.consumeIfReady(true, 100, 500100, 500000));
+}
+
+void testFallThenFreefallRecoveryRegression()
+{
+    // Reproduce the hardware log: a fall first freezes capture/stops motors,
+    // then handling produces an out-of-range/freefall sample while disarmed.
+    StartupArming startup;
+    startup.onDisarm(true, "fallen", 7);
+    for (int index = 0; index < 20; index++)
+    {
+        startup.onDisarm(false, "imu_range_or_freefall", 0);
+        assert(startup.pending() && startup.owner() == 7);
+        assert(!startup.consumeIfReady(false, 0, 1000000, 500000));
+    }
+    startup.observeLink(7, true);
+    assert(!startup.consumeIfReady(true, 1000000, 1499999, 500000));
+    assert(startup.consumeIfReady(true, 1000000, 1500000, 500000));
+
+    // This exception never creates authorization, nor survives deliberate stop.
+    startup.onDisarm(false, "imu_range_or_freefall", 0);
+    assert(!startup.pending());
+    startup.onDisarm(true, "imu_range_or_freefall", 7);
+    assert(!startup.pending());
+    startup.onDisarm(true, "fallen", 7);
+    startup.onDisarm(false, "user_stop", 0);
+    startup.onDisarm(false, "imu_range_or_freefall", 0);
+    assert(!startup.pending());
+    for (const char *reason : {"capture_dump", "imu_read_error", "sensor_timeout",
+                              "control_timing_gap", "wireless_lost", "invalid_attitude_recalibrate"})
+    {
+        startup.onDisarm(true, "fallen", 7);
+        startup.onDisarm(false, reason, 0);
+        assert(!startup.pending());
+    }
+    startup.onDisarm(true, "fallen", 7);
+    startup.onDisarm(false, "imu_range_or_freefall", 0);
+    startup.observeLink(0, false);
+    assert(!startup.pending()); // Original Bluetooth supervision remains intact.
 }
 
 int main()
@@ -360,5 +398,6 @@ int main()
     testFrontAndBackCalibrationPoseToUpright();
     testOneShotAutomaticArming();
     testAutomaticRearmingAfterFalls();
+    testFallThenFreefallRecoveryRegression();
     puts("All balance controller tests passed.");
 }

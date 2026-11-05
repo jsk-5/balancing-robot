@@ -210,7 +210,7 @@ void recordCapture(bool terminal = false)
 void disarm(const char *reason)
 {
     bool wasArmed = armed;
-    startupArming.onDisarm(wasArmed, strcmp(reason, "fallen") == 0, armedSession);
+    startupArming.onDisarm(wasArmed, reason, armedSession);
     bool changed = armed || strcmp(stateReason, reason) != 0;
     armed = false;
     armedSession = 0;
@@ -234,7 +234,7 @@ void disarm(const char *reason)
     pid.reset();
     stateReason = reason;
     if (changed) message("# DISARMED: %s\n", reason);
-    if (startupArming.pending())
+    if (changed && startupArming.pending())
         message("# Stand upright and hold still 0.5 s to rearm automatically. 'stop' cancels.\n");
 }
 

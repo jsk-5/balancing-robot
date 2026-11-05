@@ -40,3 +40,7 @@ No firmware was flashed or hardware motion tested during this change. After uplo
 ## Automatic fall recovery update
 
 Returning the robot upright after a fall now authorizes another automatic start. This applies only to an actual `fallen` disarm from active balancing; lying down before calibration cannot authorize motion. Recovery uses the current PID target (0° after calibration, or a later manual adjustment), resets PID state and starts with zero motor command. Sensor/timing/PID faults and explicit stops continue to require manual intervention. The fall latch remains set while disarmed and is cleared only after the same upright/still checks pass. This behavior is compiled and covered by host tests; it still requires supported hardware validation and a new firmware upload.
+
+## Fall followed by range/freefall samples
+
+A hardware trace exposed a recovery bug: `fallen` enabled pending automatic rearming, but a subsequent `imu_range_or_freefall` sample while the robot was already disarmed canceled it. Pending recovery now survives repeated range/freefall samples while disarmed and retains its original Bluetooth owner. The samples still stop motor output, mark the IMU unhealthy and reset the upright hold. Automatic rearming can happen only after valid sensor data returns and all upright/still checks pass for a fresh 0.5 seconds. This exception does not create a new arming authorization or bypass `stop`, downloads, sensor communication/timing faults or Bluetooth loss. A host regression test reproduces the logged sequence and cancellation cases.
