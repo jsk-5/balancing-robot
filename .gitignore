@@ -5,3 +5,4 @@ work/
 !.vscode/extensions.json
 __pycache__/
 *.blend1
+.venv/
