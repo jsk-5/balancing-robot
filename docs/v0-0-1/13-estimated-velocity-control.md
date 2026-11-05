@@ -18,7 +18,7 @@ angle_target = neutral_angle + limited_and_slewed_lean_offset
 
 A forward speed error requests a backward lean. Because the existing inner controller commands wheel acceleration, it can initially move the wheels farther forward to establish that backward lean, then brake. The sign is covered by an illustrative pendulum simulation in both travel directions. These model checks do not prove stability on the assembled robot.
 
-The offset defaults to at most ±2°, changing at at most 1°/s. The combined angle target is constrained to ±10°. The neutral `target` remains separate and is used for arming, upright detection and fall thresholds, so the velocity correction cannot move the safety reference. The existing inner PID gains remain Kp 1400, Ki 100, Kd 70; no automatic retuning is performed. Optional velocity integral control starts at zero. Its contribution is bounded, and growth is inhibited during angle/slew or inner speed/acceleration saturation; unwinding is allowed when the inner controller is saturated.
+The offset defaults to at most ±5°, changing at at most 2°/s. The combined angle target is constrained to ±10°. The neutral `target` remains separate and is used for arming, upright detection and fall thresholds, so the velocity correction cannot move the safety reference. The existing inner PID gains are Kp 1400, Ki 0, Kd 70; no automatic retuning is performed. Optional velocity integral control starts at zero. Its contribution is bounded, and growth is inhibited during angle/slew or inner speed/acceleration saturation; unwinding is allowed when the inner controller is saturated.
 
 ## Tuning commands
 
@@ -28,10 +28,10 @@ Commands work through the existing USB and Bluetooth monitor. Settings are RAM o
 |---|---|---|
 | `velocity 1` / `velocity 0` | Enable/disable the outer controller; disarmed only | Enabled |
 | `vtarget 0` | Requested signed estimated velocity, −0.3 to +0.3 m/s | 0 m/s |
-| `vkp 3` | Velocity proportional gain, 0–30 degrees per (m/s) | 3 |
+| `vkp 4.5` | Velocity proportional gain, 0–30 degrees per (m/s) | 4.5 |
 | `vki 0` | Velocity integral gain, 0–10 degrees per ((m/s)·s); changing it clears velocity integral | 0 |
-| `vmax 2` | Maximum absolute lean correction, 0–3 degrees | 2° |
-| `vslew 1` | Maximum rate of lean-correction change, 0.1–10 degrees/s | 1°/s |
+| `vmax 5` | Maximum absolute lean correction, 0–5 degrees | 5° |
+| `vslew 2` | Maximum rate of lean-correction change, 0.1–10 degrees/s | 2°/s |
 | `target 0` | Existing neutral balance-angle setting, ±10 degrees | 0° after calibration |
 
 `vtarget` is a requested speed, not a hard motor-speed limit. Balancing can temporarily require speeds above the request. Keep `vtarget 0` for upright/still operation. Successful calibration resets the velocity target to zero. Disarming and each subsequent arm reset pulse-estimator history, filtered velocity, lean correction and velocity integral, while retaining velocity gains and the requested speed. Explicit nonzero speed requests therefore survive ordinary falls/rearming, just like the neutral angle setting; they reset on calibration or reboot.
@@ -60,7 +60,7 @@ The recorder and plotter accept both the previous version 1 and version 2. Row c
 
 ## Validation
 
-The velocity host suite checks forward/reverse sign, `sign -1` normalization, pulse and timestamp wrap, the 20 Hz update interval, filtering, correction/slew/absolute-angle bounds, disabling and resetting, integral saturation handling, and idealized forward/backward braking with both Ki 0 and the current inner Ki 100. With velocity disabled, the same ideal model retains its initial speed while upright; with velocity enabled, a ±0.15 m/s initial speed falls below 0.02 m/s after 20 seconds. This test assumes ideal pulse-following wheels and an illustrative 18 cm center-of-mass height.
+The velocity host suite checks forward/reverse sign, `sign -1` normalization, pulse and timestamp wrap, the 20 Hz update interval, filtering, correction/slew/absolute-angle bounds, disabling and resetting, integral saturation handling, and idealized forward/backward braking with both the current inner Ki 0 and the previous Ki 100. With velocity disabled, the same ideal model retains its initial speed while upright; with velocity enabled, a ±0.15 m/s initial speed falls below 0.02 m/s after 20 seconds. This test assumes ideal pulse-following wheels and an illustrative 18 cm center-of-mass height.
 
 ```sh
 g++ -std=c++17 -Wall -Wextra -Werror -Iinclude test/test_velocity_control/test_velocity_control.cpp -o /tmp/velocity-tests

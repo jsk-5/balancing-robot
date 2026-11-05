@@ -15,7 +15,7 @@ void testEstimationAndLimits()
     float expected = WHEELS.speedFromPulseRate(10 / 0.05f);
     assert(fabsf(velocity.rawMps - expected) < 0.00001f);
     assert(velocity.offsetDeg < 0); // Forward movement requests lean-back braking.
-    assert(fabsf(velocity.offsetDeg) <= 0.05001f);
+    assert(fabsf(velocity.offsetDeg) <= velocity.slewDegS * 0.05f + 0.00001f);
     velocity.reset(0, 0, 0);
     velocity.update(10, 0, 50000, -1, WHEELS, 0, false);
     assert(velocity.rawMps < 0 && velocity.offsetDeg > 0); // sign -1 mapping.
@@ -23,9 +23,10 @@ void testEstimationAndLimits()
     for (uint32_t index = 1; index < 1000; index++)
     {
         velocity.update(index * 1000, 0, index * 50000, 1, WHEELS, 0, false);
-        assert(velocity.offsetDeg >= -2 && velocity.offsetDeg <= 2);
+        assert(velocity.offsetDeg >= -5 && velocity.offsetDeg <= 5);
     }
     assert(velocity.limited);
+    assert(fabsf(velocity.offsetDeg + 5) < 0.00001f);
     velocity.reset(0, 0, 0);
     velocity.update(0, 1000, 50000, 1, WHEELS, 10, false);
     assert(velocity.offsetDeg == 0); // No room beyond absolute +10 degree limit.

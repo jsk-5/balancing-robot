@@ -533,7 +533,7 @@ void printHelp()
 {
     message("# Commands (newline): arm | stop | zero | calibrate | status | header | help | log 0/1 | capture 0/1 | capture clear | dump\n");
     message("# Startup: calibrate lying still; target 0; auto-arm/rearm after upright/still 0.5 s. 'stop' cancels.\n");
-    message("# Velocity: velocity 0/1 (disarmed) | vtarget 0 (m/s) | vkp 3 | vki 0 | vmax 2 (deg) | vslew 1 (deg/s)\n");
+    message("# Velocity: velocity 0/1 (disarmed) | vtarget 0 (m/s) | vkp 4.5 | vki 0 | vmax 5 (deg) | vslew 2 (deg/s)\n");
     message("# Extra: timing reset | bluetooth 0/1 (USB, disarmed)\n");
     message("# Settings: kp 50 | ki 0 | kd 12 | target 0 | limit 0..%d | accel 30000 | sign 1/-1 | tau 0.5 | rate_hz 30\n",
             MAX_STEP_RATE_STEPS_S);
@@ -709,7 +709,7 @@ void handleCommand(char *line)
     else if (strcmp(command, "vtarget") == 0 && fabsf(value) <= 0.3f) velocity.targetMps = value;
     else if (strcmp(command, "vkp") == 0 && value >= 0 && value <= 30) velocity.kp = value;
     else if (strcmp(command, "vki") == 0 && value >= 0 && value <= 10) { velocity.ki = value; velocity.iTerm = 0; }
-    else if (strcmp(command, "vmax") == 0 && value >= 0 && value <= 3) velocity.maxLeanDeg = value;
+    else if (strcmp(command, "vmax") == 0 && value >= 0 && value <= 5) velocity.maxLeanDeg = value;
     else if (strcmp(command, "vslew") == 0 && value >= 0.1f && value <= 10) velocity.slewDegS = value;
     else if (strcmp(command, "limit") == 0 && value >= 0 && value <= MAX_STEP_RATE_STEPS_S
              && floorf(value) == value)
