@@ -63,10 +63,10 @@ int main()
     constexpr size_t reserve = 65536;
     assert(balance::captureCapacityForHeap(reserve, reserve, reserve, 2000) == 0);
     assert(balance::captureCapacityForHeap(reserve - 1, reserve, reserve, 2000) == 0);
-    assert(balance::captureCapacityForHeap(reserve + 4800, 10000, reserve, 2000) == 100);
-    assert(balance::captureCapacityForHeap(reserve + 4800, 480, reserve, 2000) == 10);
+    assert(balance::captureCapacityForHeap(reserve + 100 * sizeof(balance::CaptureSample), 10000, reserve, 2000) == 100);
+    assert(balance::captureCapacityForHeap(reserve + 100 * sizeof(balance::CaptureSample), 10 * sizeof(balance::CaptureSample), reserve, 2000) == 10);
     assert(balance::captureCapacityForHeap(300000, 200000, reserve, 2000) == 2000);
-    assert(balance::captureCapacityForHeap(reserve + 4799, 10000, reserve, 2000) == 99);
+    assert(balance::captureCapacityForHeap(reserve + 100 * sizeof(balance::CaptureSample) - 1, 10000, reserve, 2000) == 99);
 
     const char *known = "123456789";
     uint32_t crc = balance::captureCrc32(0xffffffff, known, strlen(known));

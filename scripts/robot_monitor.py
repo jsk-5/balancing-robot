@@ -117,6 +117,7 @@ class Recorder:
         self.capture_active = False
         self.capture_complete = False
         self.capture_header_seen = False
+        self.capture_columns = 12
         self.capture_expected = 0
         self.capture_received = 0
         self.capture_crc = 0
@@ -132,8 +133,9 @@ class Recorder:
             if self.capture_active:
                 raise ValueError("A new RAM capture began before the previous transfer completed.")
             fields = dict(field.split("=", 1) for field in line.split()[2:])
-            if fields.get("version") != "1":
+            if fields.get("version") not in ("1", "2"):
                 raise ValueError("Unsupported RAM capture protocol version.")
+            self.capture_columns = 15 if fields["version"] == "2" else 12
             self.capture_expected = int(fields.get("count", ""))
             if not 0 <= self.capture_expected <= 2000:
                 raise ValueError("Invalid RAM capture sample count.")
@@ -168,11 +170,12 @@ class Recorder:
             self.display(f"RAM capture verified: {self.capture_received} samples.")
         elif self.capture_active:
             if line.startswith("capture_us,dt_us,"):
-                if self.capture_header_seen or self.capture_received:
+                if (self.capture_header_seen or self.capture_received
+                        or len(line.split(",")) != self.capture_columns):
                     raise ValueError("Duplicate or misplaced RAM capture header.")
                 self.capture_header_seen = True
             elif line and not line.startswith("#"):
-                if not self.capture_header_seen or len(line.split(",")) != 12:
+                if not self.capture_header_seen or len(line.split(",")) != self.capture_columns:
                     raise ValueError("Malformed RAM capture sample.")
                 self.capture_crc = zlib.crc32((line + "\n").encode("utf-8"), self.capture_crc)
                 self.capture_received += 1

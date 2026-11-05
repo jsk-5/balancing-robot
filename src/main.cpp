@@ -3,6 +3,7 @@
 #include <MPU9250.h>
 #include <BalanceController.h>
 #include <StartupArming.h>
+#include <VelocityController.h>
 #include <RamCapture.h>
 #include <TuningTransport.h>
 #include <soc/gpio_struct.h>
@@ -56,7 +57,7 @@ const uint32_t DIR_MASK = (1UL << DIR_1) | (1UL << DIR_2);
 const float FALL_ANGLE_DEG = 35;
 const float ARM_ANGLE_DEG = 5;
 const uint32_t UPRIGHT_HOLD_US = 500000;
-const char TELEMETRY_HEADER[] = "ms,state,tilt_deg,acc_tilt_deg,rate_dps,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,acc_norm_g,acc_trust,heading_deg,mag_uT,mag_ok,temp_C,target_deg,error_deg,P,I,D,raw_accel_steps_s2,applied_accel_steps_s2,cmd_steps_s,saturated,accel_limited,dt_us,missed,i2c_errors,dropped_logs,kp,ki,kd,cmd_m_s,fall_latched\n";
+const char TELEMETRY_HEADER[] = "ms,state,tilt_deg,acc_tilt_deg,rate_dps,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,acc_norm_g,acc_trust,heading_deg,mag_uT,mag_ok,temp_C,target_deg,error_deg,P,I,D,raw_accel_steps_s2,applied_accel_steps_s2,cmd_steps_s,saturated,accel_limited,dt_us,missed,i2c_errors,dropped_logs,kp,ki,kd,cmd_m_s,fall_latched,velocity_est_m_s,velocity_target_m_s,base_target_deg,effective_target_deg,velocity_offset_deg,velocity_P,velocity_I,velocity_limited\n";
 
 // Up to 10 seconds at 200 Hz. Reserve radio memory BEFORE sizing capture;
 // the WROOM32 has no PSRAM and a fixed 96 KB reservation can starve Bluedroid.
@@ -64,7 +65,7 @@ constexpr size_t MAX_CAPTURE_CAPACITY = 2000;
 constexpr size_t CAPTURE_HEAP_RESERVE_BYTES = 64 * 1024;
 balance::CaptureRing *ramCapture = nullptr;
 balance::CaptureSample *captureStorage = nullptr;
-const char CAPTURE_HEADER[] = "capture_us,dt_us,tilt_deg,rate_dps,target_deg,P,I,D,raw_accel_steps_s2,applied_accel_steps_s2,cmd_steps_s,flags\n";
+const char CAPTURE_HEADER[] = "capture_us,dt_us,tilt_deg,rate_dps,target_deg,P,I,D,raw_accel_steps_s2,applied_accel_steps_s2,cmd_steps_s,flags,base_target_deg,velocity_est_m_s,velocity_target_m_s\n";
 const char *captureReason = "none";
 bool captureDumpActive = false;
 size_t captureDumpIndex = 0;
@@ -82,6 +83,7 @@ uint32_t controlRuns = 0;
 MPU9250 mpu;
 balance::AttitudeFilter attitude;
 balance::PidController pid;
+balance::VelocityController velocity;
 balance::FallProtection fallProtection;
 Vector3 gyroBiasDps;
 Vector3 accelerationG;
@@ -118,6 +120,8 @@ volatile int32_t timerRateStepsS = 0;
 volatile uint32_t timerWatchdogTicks = 0;
 volatile bool timerTimedOut = false;
 volatile bool motorOutputEnabled = false;
+volatile uint32_t forwardPulses = 0;
+volatile uint32_t reversePulses = 0;
 
 // All pins are below GPIO32 on this ESP32. Direct GPIO writes keep the ISR short.
 void ARDUINO_ISR_ATTR stepInterrupt()
@@ -164,6 +168,8 @@ void ARDUINO_ISR_ATTR stepInterrupt()
         phase -= STEP_TICK_HZ;
         GPIO.out_w1ts = STEP_MASK;
         pulseHigh = true;
+        if (sign > 0) forwardPulses = forwardPulses + 1;
+        else reversePulses = reversePulses + 1;
     }
     portEXIT_CRITICAL_ISR(&motorMux);
 }
@@ -178,6 +184,15 @@ void commandMotors(int stepsS)
     timerRateStepsS = stepsS;
     timerWatchdogTicks = STEP_WATCHDOG_TICKS;
     portEXIT_CRITICAL(&motorMux);
+}
+
+void resetVelocity()
+{
+    portENTER_CRITICAL(&motorMux);
+    uint32_t forward = forwardPulses;
+    uint32_t reverse = reversePulses;
+    portEXIT_CRITICAL(&motorMux);
+    velocity.reset(forward, reverse, micros());
 }
 
 // Skip messages rather than waiting for transport output during control.
@@ -202,9 +217,9 @@ void recordCapture(bool terminal = false)
     if (fallProtection.latched) flags |= balance::CAPTURE_FALL_LATCHED;
     if (terminal) flags |= balance::CAPTURE_TERMINAL;
     ramCapture->push({micros(), sampleDtUs, attitude.tiltDeg, attitude.tiltRateDps,
-                     pid.targetDeg, pid.pTerm, pid.iTerm, pid.dTerm,
+                     pid.effectiveTargetDeg, pid.pTerm, pid.iTerm, pid.dTerm,
                      pid.rawAccelerationStepsS2, pid.appliedAccelerationStepsS2,
-                     commandedStepsS, flags});
+                     commandedStepsS, flags, pid.targetDeg, velocity.estimatedMps, velocity.targetMps});
 }
 
 void disarm(const char *reason)
@@ -232,6 +247,7 @@ void disarm(const char *reason)
     }
     commandMotors(0);
     pid.reset();
+    resetVelocity();
     stateReason = reason;
     if (changed) message("# DISARMED: %s\n", reason);
     if (changed && startupArming.pending())
@@ -256,7 +272,7 @@ void sendCaptureDump()
     if (!captureDumpActive) return;
     char line[512];
     if (captureDumpStage == 0)
-        snprintf(line, sizeof(line), "# CAPTURE_BEGIN version=1 count=%lu overwritten=%lu reason=%s\n",
+        snprintf(line, sizeof(line), "# CAPTURE_BEGIN version=2 count=%lu overwritten=%lu reason=%s\n",
                  static_cast<unsigned long>(ramCapture->count),
                  static_cast<unsigned long>(ramCapture->overwritten), captureReason);
     else if (captureDumpStage == 1)
@@ -264,12 +280,13 @@ void sendCaptureDump()
     else if (captureDumpIndex < ramCapture->count)
     {
         const balance::CaptureSample &sample = ramCapture->at(captureDumpIndex);
-        snprintf(line, sizeof(line), "%lu,%lu,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%ld,%lu\n",
+        snprintf(line, sizeof(line), "%lu,%lu,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%ld,%lu,%.5f,%.5f,%.5f\n",
                  static_cast<unsigned long>(sample.timeUs), static_cast<unsigned long>(sample.dtUs),
                  sample.tiltDeg, sample.rateDps, sample.targetDeg,
                  sample.pTerm, sample.iTerm, sample.dTerm,
                  sample.rawAccelerationStepsS2, sample.appliedAccelerationStepsS2,
-                 static_cast<long>(sample.commandStepsS), static_cast<unsigned long>(sample.flags));
+                 static_cast<long>(sample.commandStepsS), static_cast<unsigned long>(sample.flags),
+                 sample.baseTargetDeg, sample.velocityMps, sample.targetVelocityMps);
     }
     else
         snprintf(line, sizeof(line), "# CAPTURE_END count=%lu crc32=%08lx\n",
@@ -471,6 +488,7 @@ bool calibrateGyro()
     calibrated = true;
     imuHealthy = true;
     pid.targetDeg = 0;
+    velocity.targetMps = 0;
     pid.reset();
     disarm("waiting_for_upright");
     startupArming.prepare(commandSession);
@@ -482,6 +500,10 @@ bool calibrateGyro()
 
 void printStatus()
 {
+    message("# velocity=%d vtarget=%.4f vkp=%.3f vki=%.3f vmax=%.2f vslew=%.2f velocity_est_m_s=%.4f velocity_offset_deg=%.3f effective_target_deg=%.3f velocity_limited=%d\n",
+            velocity.enabled, velocity.targetMps, velocity.kp, velocity.ki, velocity.maxLeanDeg,
+            velocity.slewDegS, velocity.estimatedMps, velocity.offsetDeg,
+            pid.effectiveTargetDeg, velocity.limited);
     message("# auto_arm_pending=%d auto_arm_session=%lu upright_z_sign=%.0f\n",
             startupArming.pending(), static_cast<unsigned long>(startupArming.owner()), UPRIGHT_Z_SIGN);
     message("# heap_free_bytes=%lu heap_min_bytes=%lu\n",
@@ -511,6 +533,7 @@ void printHelp()
 {
     message("# Commands (newline): arm | stop | zero | calibrate | status | header | help | log 0/1 | capture 0/1 | capture clear | dump\n");
     message("# Startup: calibrate lying still; target 0; auto-arm/rearm after upright/still 0.5 s. 'stop' cancels.\n");
+    message("# Velocity: velocity 0/1 (disarmed) | vtarget 0 (m/s) | vkp 3 | vki 0 | vmax 2 (deg) | vslew 1 (deg/s)\n");
     message("# Extra: timing reset | bluetooth 0/1 (USB, disarmed)\n");
     message("# Settings: kp 50 | ki 0 | kd 12 | target 0 | limit 0..%d | accel 30000 | sign 1/-1 | tau 0.5 | rate_hz 30\n",
             MAX_STEP_RATE_STEPS_S);
@@ -526,6 +549,7 @@ void startBalancing(uint32_t session, bool automatic)
         captureReason = "none";
     }
     pid.reset();
+    resetVelocity();
     portENTER_CRITICAL(&motorMux);
     timerTimedOut = false;
     portEXIT_CRITICAL(&motorMux);
@@ -676,6 +700,17 @@ void handleCommand(char *line)
         pid.targetDeg = value;
         uprightSinceUs = 0;
     }
+    else if (strcmp(command, "velocity") == 0 && (value == 0 || value == 1))
+    {
+        if (armed) { message("# ERROR: send 'stop' before changing velocity mode\n"); return; }
+        velocity.enabled = value == 1;
+        resetVelocity();
+    }
+    else if (strcmp(command, "vtarget") == 0 && fabsf(value) <= 0.3f) velocity.targetMps = value;
+    else if (strcmp(command, "vkp") == 0 && value >= 0 && value <= 30) velocity.kp = value;
+    else if (strcmp(command, "vki") == 0 && value >= 0 && value <= 10) { velocity.ki = value; velocity.iTerm = 0; }
+    else if (strcmp(command, "vmax") == 0 && value >= 0 && value <= 3) velocity.maxLeanDeg = value;
+    else if (strcmp(command, "vslew") == 0 && value >= 0.1f && value <= 10) velocity.slewDegS = value;
     else if (strcmp(command, "limit") == 0 && value >= 0 && value <= MAX_STEP_RATE_STEPS_S
              && floorf(value) == value)
     {
@@ -797,7 +832,13 @@ void updateControl()
     }
     if (armed)
     {
-        float output = pid.update(attitude.tiltDeg, attitude.tiltRateDps, dt);
+        portENTER_CRITICAL(&motorMux);
+        uint32_t forward = forwardPulses;
+        uint32_t reverse = reversePulses;
+        portEXIT_CRITICAL(&motorMux);
+        velocity.update(forward, reverse, nowUs, driveSign, WHEEL_KINEMATICS, pid.targetDeg,
+                        pid.saturated || pid.accelerationLimited);
+        float output = pid.update(attitude.tiltDeg, attitude.tiltRateDps, dt, velocity.offsetDeg);
         if (!isfinite(output)) disarm("invalid_pid");
         else commandMotors(static_cast<int>(lroundf(output)) * driveSign);
     }
@@ -810,18 +851,20 @@ void logTelemetry()
     if (!loggingEnabled || nowMs - lastLogMs < LOG_INTERVAL_MS) return;
     lastLogMs = nowMs;
     bool magHealthy = magAccepted && micros() - lastMagAcceptedUs < 250000;
-    message("%lu,%s,%.3f,%.3f,%.2f,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.2f,%.1f,%.1f,%d,%.1f,%.3f,%.3f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%d,%d,%lu,%lu,%lu,%lu,%.2f,%.2f,%.2f,%.4f,%d\n",
+    message("%lu,%s,%.3f,%.3f,%.2f,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.2f,%.1f,%.1f,%d,%.1f,%.3f,%.3f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%d,%d,%lu,%lu,%lu,%lu,%.2f,%.2f,%.2f,%.4f,%d,%.4f,%.4f,%.3f,%.3f,%.3f,%.3f,%.3f,%d\n",
             static_cast<unsigned long>(nowMs), armed ? "armed" : stateReason,
             attitude.tiltDeg, attitude.accelTiltDeg, attitude.tiltRateDps,
             accelerationG.x, accelerationG.y, accelerationG.z,
             measuredGyroDps.x, measuredGyroDps.y, measuredGyroDps.z,
             attitude.accelNormG, attitude.accelTrust, attitude.headingDeg, attitude.magNormUt,
-            magHealthy, attitude.temperatureC, pid.targetDeg, pid.errorDeg,
+            magHealthy, attitude.temperatureC, pid.effectiveTargetDeg, pid.errorDeg,
             pid.pTerm, pid.iTerm, pid.dTerm, pid.rawAccelerationStepsS2, pid.appliedAccelerationStepsS2, commandedStepsS,
             pid.saturated, pid.accelerationLimited, static_cast<unsigned long>(sampleDtUs),
             static_cast<unsigned long>(missedPeriods), static_cast<unsigned long>(i2cErrors),
             static_cast<unsigned long>(droppedLogs), pid.kp, pid.ki, pid.kd,
-            WHEEL_KINEMATICS.speedFromPulseRate(commandedStepsS), fallProtection.latched);
+            WHEEL_KINEMATICS.speedFromPulseRate(commandedStepsS), fallProtection.latched,
+            velocity.estimatedMps, velocity.targetMps, pid.targetDeg, pid.effectiveTargetDeg,
+            velocity.offsetDeg, velocity.pTerm, velocity.iTerm, velocity.limited);
 }
 
 void setupRobot()

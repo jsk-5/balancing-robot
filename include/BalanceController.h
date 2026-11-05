@@ -216,7 +216,8 @@ public:
     float kp = 1400;
     float ki = 100;
     float kd = 70;
-    float targetDeg = 0;
+    float targetDeg = 0; // User's neutral balance angle.
+    float effectiveTargetDeg = 0;
     float maxRateStepsS = 10000;
     float maxAccelerationStepsS2 = 30000;
     float errorDeg = 0;
@@ -233,14 +234,16 @@ public:
     {
         errorDeg = pTerm = iTerm = dTerm = rawAccelerationStepsS2 = appliedAccelerationStepsS2 = outputStepsS = 0;
         saturated = accelerationLimited = false;
+        effectiveTargetDeg = targetDeg;
     }
 
-    float update(float tiltDeg, float tiltRateDps, float dt)
+    float update(float tiltDeg, float tiltRateDps, float dt, float targetOffsetDeg = 0)
     {
         // Accelerate the wheels into the lean. A stepper velocity command is
         // integrated from acceleration; PD can then provide restoring force and
         // damping without relying on angle-integral gain for the restoring term.
-        errorDeg = tiltDeg - targetDeg;
+        effectiveTargetDeg = clamp(targetDeg + targetOffsetDeg, -10, 10);
+        errorDeg = tiltDeg - effectiveTargetDeg;
         pTerm = kp * errorDeg;
         dTerm = kd * tiltRateDps;
         iTerm = clamp(iTerm, -0.3f * maxAccelerationStepsS2, 0.3f * maxAccelerationStepsS2);

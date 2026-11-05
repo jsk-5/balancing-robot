@@ -16,6 +16,7 @@ FIELDS = (
     "capture_us", "dt_us", "tilt_deg", "rate_dps", "target_deg", "P", "I", "D",
     "raw_accel_steps_s2", "applied_accel_steps_s2", "cmd_steps_s", "flags",
 )
+VELOCITY_FIELDS = ("base_target_deg", "velocity_est_m_s", "velocity_target_m_s")
 INTEGER_FIELDS = {"capture_us", "dt_us", "cmd_steps_s", "flags"}
 
 
@@ -40,20 +41,26 @@ def read_capture(path):
     missing = set(FIELDS) - set(reader.fieldnames or [])
     if missing:
         raise ValueError("Missing capture columns: " + ", ".join(sorted(missing)))
+    extra = set(VELOCITY_FIELDS) & set(reader.fieldnames or [])
+    if extra and extra != set(VELOCITY_FIELDS):
+        raise ValueError("Incomplete velocity capture columns.")
+    if begin and begin.get("version") == "2" and not extra:
+        raise ValueError("Version 2 capture requires velocity columns.")
+    fields = FIELDS + VELOCITY_FIELDS if extra else FIELDS
     rows = []
     for index, row in enumerate(reader, start=2):
-        if None in row or any(row[field] is None for field in FIELDS):
+        if None in row or any(row[field] is None for field in fields):
             raise ValueError(f"Malformed CSV row {index}.")
         try:
             rows.append({field: int(row[field]) if field in INTEGER_FIELDS else float(row[field])
-                         for field in FIELDS})
+                         for field in fields})
         except ValueError as error:
             raise ValueError(f"Invalid number in CSV row {index}.") from error
     if begin is not None or end is not None:
         if begin is None or end is None:
             raise ValueError("Incomplete download: missing a capture begin/end marker.")
         crc = zlib.crc32(("\n".join(data_lines[1:]) + ("\n" if len(data_lines) > 1 else "")).encode("utf-8"))
-        if (begin.get("version") != "1"
+        if (begin.get("version") not in ("1", "2")
                 or int(begin.get("count", "-1")) != len(rows)
                 or int(end.get("count", "-1")) != len(rows)
                 or int(end.get("crc32", "-1"), 16) != crc):
@@ -89,7 +96,10 @@ def plot_capture(rows, path, metadata, last=None):
         return [row[field] for row in rows]
 
     plt.rcParams.update({"font.size": 10, "axes.spines.top": False, "axes.spines.right": False})
-    fig, axes = plt.subplots(7, 1, figsize=(14, 16), sharex=True, layout="constrained")
+    has_velocity = "velocity_est_m_s" in rows[0]
+    fig, axes = plt.subplots(8 if has_velocity else 7, 1, figsize=(14, 18 if has_velocity else 16),
+                             sharex=True, layout="constrained")
+    flag_axis = axes[-1]
     verification = "CRC32 verified" if metadata else "no transfer metadata"
     reason = metadata.get("reason", "unspecified")
     fig.suptitle(f"Balancing robot PID capture — {path.name}\n"
@@ -98,6 +108,12 @@ def plot_capture(rows, path, metadata, last=None):
 
     axes[0].plot(time_s, values("tilt_deg"), label="Measured tilt", color="#176b9c")
     axes[0].plot(time_s, values("target_deg"), label="Target", color="#e48a22", linestyle="--")
+    if has_velocity:
+        axes[0].plot(time_s, values("base_target_deg"), label="Neutral target", color="#888888", linestyle=":")
+        axes[6].plot(time_s, values("velocity_est_m_s"), label="Pulse-based estimate", color="#176b9c")
+        axes[6].plot(time_s, values("velocity_target_m_s"), label="Velocity target", color="#e48a22", linestyle="--")
+        axes[6].set_ylabel("m/s")
+        axes[6].set_title("Estimated wheel speed (no encoder feedback)", loc="left", fontsize=11)
     axes[0].set_ylabel("Angle (°)")
     axes[0].set_title("Tilt and target", loc="left", fontsize=11)
     axes[1].plot(time_s, values("rate_dps"), color="#176b9c")
@@ -122,20 +138,20 @@ def plot_capture(rows, path, metadata, last=None):
     flag_labels = ["Armed", "Speed limited", "Accel limited", "Fall latched"]
     for index, (bit, color) in enumerate([(1, "#176b9c"), (2, "#e48a22"), (4, "#b34d81"), (8, "#c44949")]):
         active = [bool(row["flags"] & bit) for row in rows]
-        axes[6].axhspan(index - 0.3, index + 0.3, color="#eef1f4")
-        axes[6].fill_between(time_s, index - 0.3, index + 0.3, where=active, step="post", color=color)
+        flag_axis.axhspan(index - 0.3, index + 0.3, color="#eef1f4")
+        flag_axis.fill_between(time_s, index - 0.3, index + 0.3, where=active, step="post", color=color)
         # Mark isolated/final flag samples too; they have no following interval.
-        axes[6].scatter([t for t, state in zip(time_s, active) if state],
+        flag_axis.scatter([t for t, state in zip(time_s, active) if state],
                         [index for state in active if state], s=3, color=color)
-    axes[6].set_yticks(range(4), flag_labels)
-    axes[6].set_ylim(-0.6, 3.6)
-    axes[6].set_title("Controller state (coloured = active)", loc="left", fontsize=11)
-    axes[6].set_xlabel("Seconds from first retained sample")
+    flag_axis.set_yticks(range(4), flag_labels)
+    flag_axis.set_ylim(-0.6, 3.6)
+    flag_axis.set_title("Controller state (coloured = active)", loc="left", fontsize=11)
+    flag_axis.set_xlabel("Seconds from first retained sample")
 
     terminal_times = [row["time_s"] for row in rows if row["flags"] & 16]
     for index, ax in enumerate(axes):
-        ax.grid(axis="x" if index == 6 else "both", alpha=0.2)
-        if index < 6:
+        ax.grid(axis="x" if ax is flag_axis else "both", alpha=0.2)
+        if ax is not flag_axis:
             ax.yaxis.set_major_locator(MaxNLocator(nbins=5))
         for event_index, stamp in enumerate(terminal_times):
             ax.axvline(stamp, color="#c44949", linestyle=":", linewidth=1.3,

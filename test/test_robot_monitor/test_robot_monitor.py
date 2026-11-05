@@ -29,6 +29,13 @@ def capture_transfer(rows=CAPTURE_ROW, count=1, crc=None):
             + f"# CAPTURE_END count={count} crc32={checksum:08x}\n".encode())
 
 
+def velocity_capture_transfer():
+    header = CAPTURE_HEADER.rstrip(b"\n") + b",base_target_deg,velocity_est_m_s,velocity_target_m_s\n"
+    row = CAPTURE_ROW.rstrip(b"\n") + b",0.00000,0.02500,0.00000\n"
+    return (b"# CAPTURE_BEGIN version=2 count=1 overwritten=0 reason=user_stop\n" + header + row
+            + f"# CAPTURE_END count=1 crc32={zlib.crc32(row):08x}\n".encode())
+
+
 class RecorderTests(unittest.TestCase):
     def test_measurements_saved_without_display_and_partial_lines_preserved(self):
         log = io.StringIO()
@@ -76,6 +83,30 @@ class RecorderTests(unittest.TestCase):
             self.assertNotIn(CAPTURE_ROW.decode().strip(), shown)
             self.assertTrue(any("verified" in text for text in shown))
 
+    def test_velocity_capture_v2_download_and_plot_compatibility(self):
+        plot_spec = importlib.util.spec_from_file_location("plot_capture", ROOT / "scripts" / "plot_capture.py")
+        plotter = importlib.util.module_from_spec(plot_spec)
+        plot_spec.loader.exec_module(plotter)
+        with tempfile.TemporaryDirectory() as directory:
+            for version, data in [(1, capture_transfer()), (2, velocity_capture_transfer())]:
+                path = Path(directory) / f"capture_v{version}.csv"
+                recorder = robot_monitor.Recorder(io.StringIO(), lambda _: None, path)
+                for offset in range(0, len(data), 11):
+                    recorder.receive(data[offset:offset + 11])
+                self.assertTrue(recorder.capture_complete)
+                rows, metadata = plotter.read_capture(path)
+                self.assertEqual(metadata["version"], str(version))
+                if version == 2:
+                    self.assertEqual(rows[0]["velocity_est_m_s"], 0.025)
+                    self.assertEqual(rows[0]["velocity_target_m_s"], 0)
+                else:
+                    self.assertNotIn("velocity_est_m_s", rows[0])
+            broken = velocity_capture_transfer().replace(
+                CAPTURE_HEADER.rstrip(b"\n") + b",base_target_deg,velocity_est_m_s,velocity_target_m_s\n",
+                CAPTURE_HEADER)
+            with self.assertRaises(ValueError):
+                robot_monitor.Recorder(io.StringIO(), lambda _: None).receive(broken)
+
     def test_capture_rejects_corruption_and_missing_rows(self):
         for data in [capture_transfer(crc=0), capture_transfer(count=2),
                      capture_transfer().replace(CAPTURE_HEADER, b"")]:
@@ -104,7 +135,7 @@ class RecorderTests(unittest.TestCase):
         self.assertEqual(recorder.capture_received, 2000)
 
     def test_malformed_markers_are_reported_as_protocol_errors(self):
-        for marker in [b"# CAPTURE_BEGIN version=1\n", b"# CAPTURE_BEGIN version=2 count=1\n",
+        for marker in [b"# CAPTURE_BEGIN version=1\n", b"# CAPTURE_BEGIN version=99 count=1\n",
                        capture_transfer().replace(b"crc32=", b"missing=")]:
             recorder = robot_monitor.Recorder(io.StringIO(), lambda _: None)
             with self.assertRaises(ValueError):

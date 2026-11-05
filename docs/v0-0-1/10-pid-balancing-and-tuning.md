@@ -1,6 +1,6 @@
 # PID balancing and tuning — 3 November 2026
 
-Bluetooth tuning, dedicated control-task scheduling, link-loss stops and added timing diagnostics are described in [Bluetooth PID tuning](11-bluetooth-tuning.md). Startup now uses [lying-down calibration and a one-time automatic upright start at target 0°](12-lying-calibration-auto-arm.md). The USB commands and capture format below remain available.
+Bluetooth tuning, dedicated control-task scheduling, link-loss stops and added timing diagnostics are described in [Bluetooth PID tuning](11-bluetooth-tuning.md). Startup now uses [lying-down calibration and a one-time automatic upright start at target 0°](12-lying-calibration-auto-arm.md). The USB commands remain available. [Estimated velocity control](13-estimated-velocity-control.md) now adds a default 0 m/s target and extends the capture format to version 2; the PC tools also accept old recordings.
 
 ## Wiring and implementation
 
@@ -121,7 +121,7 @@ Commands and values are separated by a space and terminated by Enter. Values mus
 4. Once P/D works, add Ki gradually only if a persistent angle error remains. Adjust `target` for the actual center-of-mass balance angle rather than relying on a large integral term. Large I can cause slow hunting or runaway travel.
 5. Watch `saturated` and `accel_limited`. Frequent saturation indicates insufficient speed headroom, excessive gains, or a lean the robot cannot recover from. A continuously active acceleration limit means the acceleration requested by the PID cannot be applied. Do not simply raise both limits without checking motor torque and skipped steps.
 
-The recorder enables RAM capture and disables live measurement streaming. The ring stores up to 2,000 fixed 48-byte records (96,000 bytes), one after each valid control update at nominal 200 Hz. Bluetooth now starts before capture memory is allocated; the actual capacity is chosen from available internal RAM with a heap reserve and is shown at startup and in `status`. The retained duration may therefore be shorter than 10 seconds. A successful `arm` clears the previous attempt. When the robot disarms from an armed state, the firmware immediately cuts STEP output, appends a terminal record before resetting the PID, and freezes the capture. Subsequent disarmed updates, calibration, tuning and download do not overwrite that frozen attempt. A new successful `arm` replaces it; download first to keep multiple attempts. `capture clear` starts a new disarmed recording without arming.
+The recorder enables RAM capture and disables live measurement streaming. The ring stores up to 2,000 fixed 60-byte records (120,000 bytes, including velocity fields), one after each valid control update at nominal 200 Hz. Bluetooth now starts before capture memory is allocated; the actual capacity is chosen from available internal RAM with a heap reserve and is shown at startup and in `status`. The retained duration may therefore be shorter than 10 seconds. A successful `arm` clears the previous attempt. When the robot disarms from an armed state, the firmware immediately cuts STEP output, appends a terminal record before resetting the PID, and freezes the capture. Subsequent disarmed updates, calibration, tuning and download do not overwrite that frozen attempt. A new successful `arm` replaces it; download first to keep multiple attempts. `capture clear` starts a new disarmed recording without arming.
 
 On quit, motors stop first. Firmware sends the frozen capture in chronological order, waiting for transmit-buffer space rather than dropping rows; sensor polling continues while downloads run, and arming/settings changes are rejected until the transfer completes. The PC checks the declared sample count and CRC32 over the exact CSV sample lines before reporting success. The session `.log` includes commands, events and downloaded data; a matching `.capture.csv` contains the capture header, rows and `# CAPTURE_BEGIN`/`# CAPTURE_END` metadata. Ignore `#` lines when loading it as CSV. Repeated manual downloads use numbered CSV names. The buffer remains frozen after download so it can be retried. Reset/power loss erases it.
 
@@ -129,7 +129,8 @@ On quit, motors stop first. Firmware sends the frozen capture in chronological o
 |---|---|
 | `capture_us` | ESP32 microsecond timestamp at capture; wraps modulo 2³² (about 71.6 minutes), so unwrap across rollover when plotting |
 | `dt_us` | Actual interval between successful sensor reads; inspect every row for timing gaps |
-| `tilt_deg,rate_dps,target_deg` | Fused tilt, filtered angular rate and target; error is tilt minus target |
+| `tilt_deg,rate_dps,target_deg` | Fused tilt, filtered angular rate and effective target, including velocity correction; error is tilt minus target |
+| `base_target_deg,velocity_est_m_s,velocity_target_m_s` | Version 2: neutral angle, filtered pulse-based speed estimate and velocity target |
 | `P,I,D` | Individual controller acceleration terms in pulses/s² |
 | `raw_accel_steps_s2,applied_accel_steps_s2` | Requested sum and actual controller acceleration after speed/acceleration limiting, before drive-sign mapping |
 | `cmd_steps_s` | Requested motor pulse rate after drive-sign mapping; not encoder feedback |

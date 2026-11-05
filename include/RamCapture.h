@@ -20,8 +20,11 @@ struct CaptureSample
     float appliedAccelerationStepsS2;
     int32_t commandStepsS;
     uint32_t flags;
+    float baseTargetDeg;
+    float velocityMps;
+    float targetVelocityMps;
 };
-static_assert(sizeof(CaptureSample) == 48, "Unexpected RAM capture sample size");
+static_assert(sizeof(CaptureSample) == 60, "Unexpected RAM capture sample size");
 
 enum CaptureFlags : uint32_t
 {
