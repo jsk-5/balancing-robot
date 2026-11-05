@@ -70,3 +70,7 @@ pio run -e denky32
 ```
 
 Recorder regression tests cover both capture versions and the new fields; old and new plot layouts were rendered. Existing balance, capture-memory and tuning-protocol host tests also pass. Hardware validation is still required: secure the prototype, verify corrective direction and speed estimate signs, compare velocity on/off, assess stopping in each direction, inspect timing/heap with Bluetooth active, confirm stop/fall/rearm resets and terminal captures, and tune gains on the actual floor and battery supply. No firmware upload or hardware motion test was performed during implementation.
+
+## Hardware tuning record
+
+See [Velocity push-recovery tuning — 5 November 2026](14-velocity-push-recovery-tuning.md) for the session graphs, gain comparisons, rejected hypotheses, logging lessons, and proposed position-holding extension. The best documented recovery used a 2° lean cap; the subsequent 5° default has build and host-test coverage but has not yet been validated in the recorded hardware trials.

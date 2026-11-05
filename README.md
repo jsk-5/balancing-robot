@@ -45,7 +45,7 @@ Plot the latest capture with `.venv/bin/python scripts/plot_capture.py`; add `--
 
 ## Zero-velocity control
 
-Velocity control is enabled by default with a target of **0 m/s**. A slower controller estimates wheel speed from emitted motor pulses and adjusts the balance target by up to ±5° to reduce drifting. `target` remains the neutral balance angle; it can differ slightly from sensor 0° on the assembled robot. This is an estimate without encoders, so missed steps or slipping cannot be detected. Use `status` to inspect velocity and the effective angle, or `stop`, `velocity 0`, `arm` to compare angle-only balancing. See [velocity tuning and recording fields](docs/v0-0-1/13-estimated-velocity-control.md). Defaults require hardware validation.
+Velocity control is enabled by default with a target of **0 m/s**. A slower controller estimates wheel speed from emitted motor pulses and adjusts the balance target by up to ±5° to reduce drifting. `target` remains the neutral balance angle; it can differ slightly from sensor 0° on the assembled robot. This is an estimate without encoders, so missed steps or slipping cannot be detected. Use `status` to inspect velocity and the effective angle, or `stop`, `velocity 0`, `arm` to compare angle-only balancing. See [velocity tuning and recording fields](docs/v0-0-1/13-estimated-velocity-control.md). See the [push-recovery tuning journal and graphs](docs/v0-0-1/14-velocity-push-recovery-tuning.md) for the hardware trials behind the current gains. The new 5° lean cap still requires hardware validation.
 
 ## Bluetooth tuning
 
