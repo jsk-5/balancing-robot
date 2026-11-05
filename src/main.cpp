@@ -2,6 +2,7 @@
 #include <Wire.h>
 #include <MPU9250.h>
 #include <BalanceController.h>
+#include <RamCapture.h>
 #include <soc/gpio_struct.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -48,6 +49,16 @@ const float ARM_ANGLE_DEG = 5;
 const uint32_t UPRIGHT_HOLD_US = 500000;
 const char TELEMETRY_HEADER[] = "ms,state,tilt_deg,acc_tilt_deg,rate_dps,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,acc_norm_g,acc_trust,heading_deg,mag_uT,mag_ok,temp_C,target_deg,error_deg,P,I,D,raw_accel_steps_s2,applied_accel_steps_s2,cmd_steps_s,saturated,accel_limited,dt_us,missed,i2c_errors,dropped_logs,kp,ki,kd,cmd_m_s,fall_latched\n";
 
+// 96,000 bytes: 2,000 samples, approximately 10 seconds at nominal 200 Hz.
+constexpr size_t CAPTURE_CAPACITY = 2000;
+balance::RamCapture<CAPTURE_CAPACITY> ramCapture;
+const char CAPTURE_HEADER[] = "capture_us,dt_us,tilt_deg,rate_dps,target_deg,P,I,D,raw_accel_steps_s2,applied_accel_steps_s2,cmd_steps_s,flags\n";
+const char *captureReason = "none";
+bool captureDumpActive = false;
+size_t captureDumpIndex = 0;
+uint8_t captureDumpStage = 0;
+uint32_t captureDumpCrc = 0xffffffff;
+
 MPU9250 mpu;
 balance::AttitudeFilter attitude;
 balance::PidController pid;
@@ -61,7 +72,7 @@ int driveSign = 1;
 bool calibrated = false;
 bool imuHealthy = false;
 bool armed = false;
-bool loggingEnabled = false; // PC recorder enables telemetry; normal monitor stays quiet.
+bool loggingEnabled = false; // Optional slow live diagnostics; RAM capture is separate.
 const char *stateReason = "boot";
 uint32_t lastSampleUs = 0;
 uint32_t lastPollUs = 0;
@@ -166,8 +177,23 @@ void message(const char *format, ...)
     }
 }
 
+void recordCapture(bool terminal = false)
+{
+    uint32_t flags = 0;
+    if (armed) flags |= balance::CAPTURE_ARMED;
+    if (pid.saturated) flags |= balance::CAPTURE_SPEED_LIMITED;
+    if (pid.accelerationLimited) flags |= balance::CAPTURE_ACCEL_LIMITED;
+    if (fallProtection.latched) flags |= balance::CAPTURE_FALL_LATCHED;
+    if (terminal) flags |= balance::CAPTURE_TERMINAL;
+    ramCapture.push({micros(), sampleDtUs, attitude.tiltDeg, attitude.tiltRateDps,
+                     pid.targetDeg, pid.pTerm, pid.iTerm, pid.dTerm,
+                     pid.rawAccelerationStepsS2, pid.appliedAccelerationStepsS2,
+                     commandedStepsS, flags});
+}
+
 void disarm(const char *reason)
 {
+    bool wasArmed = armed;
     bool changed = armed || strcmp(stateReason, reason) != 0;
     armed = false;
     uprightSinceUs = 0;
@@ -178,10 +204,68 @@ void disarm(const char *reason)
     GPIO.out_w1tc = STEP_MASK;
     portEXIT_CRITICAL(&motorMux);
     if (MOTOR_ENABLE_PIN >= 0) digitalWrite(MOTOR_ENABLE_PIN, HIGH);
+    // Preserve the last PID terms and requested speed before disarm resets them.
+    // The terminal row is marked disarmed; its command is the pre-stop request.
+    if (wasArmed && ramCapture.enabled && !ramCapture.frozen)
+    {
+        recordCapture(true);
+        ramCapture.frozen = true;
+        captureReason = reason;
+    }
     commandMotors(0);
     pid.reset();
     stateReason = reason;
     if (changed) message("# DISARMED: %s\n", reason);
+}
+
+void beginCaptureDump()
+{
+    disarm("capture_dump");
+    loggingEnabled = false;
+    if (!ramCapture.frozen) captureReason = "capture_dump";
+    ramCapture.frozen = true;
+    captureDumpIndex = 0;
+    captureDumpStage = 0;
+    captureDumpCrc = 0xffffffff;
+    captureDumpActive = true;
+}
+
+void sendCaptureDump()
+{
+    if (!captureDumpActive) return;
+    char line[512];
+    if (captureDumpStage == 0)
+        snprintf(line, sizeof(line), "# CAPTURE_BEGIN version=1 count=%lu overwritten=%lu reason=%s\n",
+                 static_cast<unsigned long>(ramCapture.count),
+                 static_cast<unsigned long>(ramCapture.overwritten), captureReason);
+    else if (captureDumpStage == 1)
+        snprintf(line, sizeof(line), "%s", CAPTURE_HEADER);
+    else if (captureDumpIndex < ramCapture.count)
+    {
+        const balance::CaptureSample &sample = ramCapture.at(captureDumpIndex);
+        snprintf(line, sizeof(line), "%lu,%lu,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%ld,%lu\n",
+                 static_cast<unsigned long>(sample.timeUs), static_cast<unsigned long>(sample.dtUs),
+                 sample.tiltDeg, sample.rateDps, sample.targetDeg,
+                 sample.pTerm, sample.iTerm, sample.dTerm,
+                 sample.rawAccelerationStepsS2, sample.appliedAccelerationStepsS2,
+                 static_cast<long>(sample.commandStepsS), static_cast<unsigned long>(sample.flags));
+    }
+    else
+        snprintf(line, sizeof(line), "# CAPTURE_END count=%lu crc32=%08lx\n",
+                 static_cast<unsigned long>(captureDumpIndex),
+                 static_cast<unsigned long>(~captureDumpCrc));
+    size_t length = strlen(line);
+    // Backpressure pauses the download, never drops a capture row. Continue
+    // servicing the sensor and serial commands while the motors remain stopped.
+    if (Serial.availableForWrite() < static_cast<int>(length)) return;
+    Serial.write(reinterpret_cast<const uint8_t *>(line), length);
+    if (captureDumpStage < 2) captureDumpStage++;
+    else if (captureDumpIndex < ramCapture.count)
+    {
+        captureDumpCrc = balance::captureCrc32(captureDumpCrc, line, length);
+        captureDumpIndex++;
+    }
+    else captureDumpActive = false;
 }
 
 bool readRegisters(uint8_t address, uint8_t firstRegister, uint8_t *data, size_t count)
@@ -379,6 +463,10 @@ bool calibrateGyro()
 
 void printStatus()
 {
+    message("# capture_enabled=%d capture_frozen=%d capture_count=%lu capture_capacity=%lu capture_overwritten=%lu capture_reason=%s\n",
+            ramCapture.enabled, ramCapture.frozen, static_cast<unsigned long>(ramCapture.count),
+            static_cast<unsigned long>(CAPTURE_CAPACITY),
+            static_cast<unsigned long>(ramCapture.overwritten), captureReason);
     message("# state=%s calibrated=%d kp=%.3f ki=%.3f kd=%.3f target=%.2f limit=%d accel=%.0f sign=%d tau=%.3f rate_hz=%.1f\n",
             armed ? "armed" : stateReason, calibrated, pid.kp, pid.ki, pid.kd, pid.targetDeg,
             userRateLimitStepsS, pid.maxAccelerationStepsS2, driveSign, attitude.fusionTauS,
@@ -392,7 +480,7 @@ void printStatus()
 
 void printHelp()
 {
-    message("# Commands (newline): arm | stop | zero | calibrate | status | header | help | log 0/1\n"
+    message("# Commands (newline): arm | stop | zero | calibrate | status | header | help | log 0/1 | capture 0/1 | capture clear | dump\n"
             "# Settings: kp 50 | ki 0 | kd 12 | target 0 | limit 0..%d | accel 30000 | sign 1/-1 | tau 0.5 | rate_hz 30\n"
             "# limit 0 disables the optional speed cap (default). Pulse-generator ceiling remains. Hold upright/still 0.5 s before arm. Settings are RAM only.\n",
             MAX_STEP_RATE_STEPS_S);
@@ -409,9 +497,27 @@ void handleCommand(char *line)
         message("# ERROR: too many arguments\n");
         return;
     }
+    if (captureDumpActive)
+    {
+        if (strcmp(command, "stop") == 0 && !argument) disarm("user_stop");
+        else message("# ERROR: capture download in progress; wait for CAPTURE_END\n");
+        return;
+    }
+    if (strcmp(command, "capture") == 0 && argument && strcmp(argument, "clear") == 0)
+    {
+        if (armed) message("# ERROR: send 'stop' before clearing capture\n");
+        else
+        {
+            ramCapture.clear();
+            captureReason = "none";
+            printStatus();
+        }
+        return;
+    }
     if (!argument)
     {
-        if (strcmp(command, "stop") == 0) disarm("user_stop");
+        if (strcmp(command, "dump") == 0) beginCaptureDump();
+        else if (strcmp(command, "stop") == 0) disarm("user_stop");
         else if (strcmp(command, "status") == 0) printStatus();
         else if (strcmp(command, "help") == 0) printHelp();
         else if (strcmp(command, "header") == 0) message("%s", TELEMETRY_HEADER);
@@ -474,6 +580,11 @@ void handleCommand(char *line)
             }
             else if (!armed)
             {
+                if (ramCapture.enabled)
+                {
+                    ramCapture.clear();
+                    captureReason = "none";
+                }
                 pid.reset();
                 portENTER_CRITICAL(&motorMux);
                 timerTimedOut = false;
@@ -524,6 +635,12 @@ void handleCommand(char *line)
     {
         if (armed) { message("# ERROR: send 'stop' before changing sign\n"); return; }
         driveSign = static_cast<int>(value);
+    }
+    else if (strcmp(command, "capture") == 0 && (value == 0 || value == 1))
+    {
+        if (armed) { message("# ERROR: send 'stop' before changing capture\n"); return; }
+        // Repeated subscription after startup must not erase a frozen attempt.
+        ramCapture.enabled = value == 1;
     }
     else if (strcmp(command, "log") == 0 && (value == 0 || value == 1))
     {
@@ -625,6 +742,7 @@ void updateControl()
         if (!isfinite(output)) disarm("invalid_pid");
         else commandMotors(static_cast<int>(lroundf(output)) * driveSign);
     }
+    recordCapture();
 }
 
 void logTelemetry()
@@ -691,7 +809,7 @@ void setup()
     calibrateGyro();
     printHelp();
     printStatus();
-    message("# Measurements are off by default. Use the PC recorder to save them to a file.\n");
+    message("# Live measurements are off. The PC recorder enables RAM capture and downloads it on quit.\n");
 }
 
 void loop()
@@ -703,6 +821,7 @@ void loop()
     if (armed && watchdogExpired) disarm("step_watchdog");
     updateControl();
     readCommands();
-    logTelemetry();
+    if (captureDumpActive) sendCaptureDump();
+    else logTelemetry();
     delay(1);
 }

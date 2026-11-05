@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record robot telemetry on the PC, displaying only events and command replies."""
+"""Capture PID samples in robot RAM and download them to the PC on exit."""
 
 import argparse
 from datetime import datetime, timezone
@@ -10,34 +10,98 @@ import queue
 import sys
 import threading
 import time
+import zlib
 
 try:
     import serial
     from serial.tools import list_ports
 except ImportError:
-    sys.exit("pyserial is required. Use PlatformIO's Python or install scripts/requirements.txt.")
+    sys.exit("pyserial is required. Run 'make setup' or 'uv sync', then use .venv/bin/python.")
 
 
 DEFAULT_LOG_DIRECTORY = Path(__file__).resolve().parents[1] / "outputs" / "logs"
 
 
 def is_measurement(line):
-    return line.startswith("ms,state,") or (
+    return line.startswith(("ms,state,", "capture_us,dt_us,")) or (
         line.partition(",")[0].isdigit() and line.count(",") >= 2
     )
 
 
 class Recorder:
-    def __init__(self, log_file, display=print):
+    def __init__(self, log_file, display=print, capture_path=None):
         self.log_file = log_file
         self.display = display
         self.pending = b""
         self.measurements = 0
+        self.capture_path = capture_path
+        self.capture_file = None
+        self.capture_active = False
+        self.capture_complete = False
+        self.capture_header_seen = False
+        self.capture_expected = 0
+        self.capture_received = 0
+        self.capture_crc = 0
+        self.capture_number = 0
 
     def note(self, text):
         timestamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
         self.log_file.write(f"# PC {timestamp} {text}\n")
         self.log_file.flush()
+
+    def receive_capture(self, line):
+        if line.startswith("# CAPTURE_BEGIN "):
+            if self.capture_active:
+                raise ValueError("A new RAM capture began before the previous transfer completed.")
+            fields = dict(field.split("=", 1) for field in line.split()[2:])
+            if fields.get("version") != "1":
+                raise ValueError("Unsupported RAM capture protocol version.")
+            self.capture_expected = int(fields.get("count", ""))
+            if not 0 <= self.capture_expected <= 2000:
+                raise ValueError("Invalid RAM capture sample count.")
+            self.capture_active = True
+            self.capture_complete = False
+            self.capture_header_seen = False
+            self.capture_received = 0
+            self.capture_crc = 0
+            self.capture_number += 1
+            if self.capture_path is not None:
+                path = self.capture_path
+                if self.capture_number > 1:
+                    path = path.with_name(f"{path.stem}.{self.capture_number:03d}{path.suffix}")
+                self.capture_file = path.open("x", encoding="utf-8")
+                self.capture_file.write(line + "\n")
+                self.display(f"Downloading {self.capture_expected} RAM samples to {path}")
+        elif line.startswith("# CAPTURE_END "):
+            if not self.capture_active:
+                raise ValueError("Unexpected RAM capture completion marker.")
+            fields = dict(field.split("=", 1) for field in line.split()[2:])
+            if (not self.capture_header_seen
+                    or int(fields.get("count", "")) != self.capture_expected
+                    or self.capture_received != self.capture_expected
+                    or int(fields.get("crc32", ""), 16) != self.capture_crc):
+                raise ValueError("RAM capture download failed sample-count or checksum verification.")
+            if self.capture_file is not None:
+                self.capture_file.write(line + "\n")
+                self.capture_file.close()
+                self.capture_file = None
+            self.capture_active = False
+            self.capture_complete = True
+            self.display(f"RAM capture verified: {self.capture_received} samples.")
+        elif self.capture_active:
+            if line.startswith("capture_us,dt_us,"):
+                if self.capture_header_seen or self.capture_received:
+                    raise ValueError("Duplicate or misplaced RAM capture header.")
+                self.capture_header_seen = True
+            elif line and not line.startswith("#"):
+                if not self.capture_header_seen or len(line.split(",")) != 12:
+                    raise ValueError("Malformed RAM capture sample.")
+                self.capture_crc = zlib.crc32((line + "\n").encode("utf-8"), self.capture_crc)
+                self.capture_received += 1
+                if self.capture_received > self.capture_expected:
+                    raise ValueError("RAM capture contains more samples than announced.")
+            if self.capture_file is not None:
+                self.capture_file.write(line + "\n")
 
     def receive(self, data):
         self.pending += data
@@ -46,8 +110,9 @@ class Recorder:
             raw_line, self.pending = self.pending.split(b"\n", 1)
             line = raw_line.rstrip(b"\r").decode("utf-8", errors="replace")
             self.log_file.write(line + "\n")
+            self.receive_capture(line)
             if is_measurement(line):
-                if not line.startswith("ms,state,"):
+                if not line.startswith(("ms,state,", "capture_us,dt_us,")):
                     self.measurements += 1
             elif line:
                 self.display(line)
@@ -58,6 +123,11 @@ class Recorder:
         return lines
 
     def finish(self):
+        if self.capture_active:
+            self.note(f"RAM capture INCOMPLETE: received {self.capture_received}/{self.capture_expected} samples; no verified completion.")
+            if self.capture_file is not None:
+                self.capture_file.close()
+                self.capture_file = None
         if self.pending:
             self.log_file.write(self.pending.decode("utf-8", errors="replace") + "\n")
             self.pending = b""
@@ -80,10 +150,35 @@ def send_command(connection, recorder, command):
     recorder.note(f"> {command}")
 
 
+def download_capture(connection, recorder, timeout=180, idle_timeout=5):
+    # The firmware also disarms on dump. Stop first so safety never depends on
+    # receiving or finishing a potentially long download.
+    send_command(connection, recorder, "stop")
+    if not recorder.capture_active:
+        send_command(connection, recorder, "log 0")
+        recorder.capture_complete = False
+        send_command(connection, recorder, "dump")
+    started = last_data = time.monotonic()
+    while not recorder.capture_complete:
+        now = time.monotonic()
+        if now - started >= timeout or now - last_data >= idle_timeout:
+            raise ValueError("RAM capture download timed out; the file is incomplete and motors were requested to stop.")
+        data = connection.read(min(max(connection.in_waiting, 1), 4096))
+        if data:
+            last_data = time.monotonic()
+            for line in recorder.receive(data):
+                if line.startswith("# Commands (newline):"):
+                    raise ValueError("Robot restarted during RAM capture download; the capture was lost.")
+                if line.startswith("# ERROR:"):
+                    raise ValueError(f"RAM capture download rejected: {line}")
+    return recorder.capture_received
+
+
 def monitor(connection, recorder, duration=None, commands=None):
     started = time.monotonic()
     try:
-        send_command(connection, recorder, "log 1")
+        send_command(connection, recorder, "log 0")
+        send_command(connection, recorder, "capture 1")
         send_command(connection, recorder, "status")
         while duration is None or time.monotonic() - started < duration:
             if commands is not None:
@@ -96,7 +191,10 @@ def monitor(connection, recorder, duration=None, commands=None):
                         return
                     if command:
                         try:
-                            send_command(connection, recorder, command)
+                            if command == "dump":
+                                download_capture(connection, recorder)
+                            else:
+                                send_command(connection, recorder, command)
                         except ValueError as error:
                             print(f"Command rejected: {error}", file=sys.stderr)
             data = connection.read(min(max(connection.in_waiting, 1), 4096))
@@ -104,25 +202,13 @@ def monitor(connection, recorder, duration=None, commands=None):
                 # Opening a USB port can reboot the ESP32. Subscribe again once
                 # startup completes, even if the first request arrived too early.
                 if line.startswith("# Commands (newline):"):
-                    send_command(connection, recorder, "log 1")
+                    send_command(connection, recorder, "log 0")
+                    send_command(connection, recorder, "capture 1")
                     send_command(connection, recorder, "status")
     finally:
-        # Best effort: stop motors before closing, then leave ordinary monitors quiet.
-        try:
-            connection.write(b"stop\nlog 0\n")
-            recorder.note("> stop; log 0 (requested on recorder exit)")
-            deadline = time.monotonic() + 0.5
-            acknowledged = False
-            while time.monotonic() < deadline:
-                lines = recorder.receive(connection.read(min(max(connection.in_waiting, 1), 4096)))
-                acknowledged |= any(
-                    line.startswith("# DISARMED: user_stop") or line.startswith("# state=user_stop ")
-                    for line in lines
-                )
-            if not acknowledged:
-                print("Stop requested; no stop acknowledgement received before closing.", file=sys.stderr)
-        except (serial.SerialException, OSError):
-            print("Could not confirm motor stop after a connection or log-write error. Check the robot.", file=sys.stderr)
+        # Quit, duration expiry, EOF and Ctrl+C all stop and download before close.
+        print("Stopping motors and downloading RAM capture; please wait...")
+        download_capture(connection, recorder)
 
 
 def choose_port(requested, ports):
@@ -164,7 +250,7 @@ def main():
         output = (args.output or DEFAULT_LOG_DIRECTORY / filename).expanduser().resolve()
         output.parent.mkdir(parents=True, exist_ok=True)
         with output.open("x", encoding="utf-8", buffering=1) as log_file:
-            recorder = Recorder(log_file)
+            recorder = Recorder(log_file, capture_path=output.with_suffix(".capture.csv"))
             recorder.note(f"Serial session: {port_name}, {args.baud} baud")
             connection = serial.Serial(baudrate=args.baud, timeout=0.1, write_timeout=1)
             connection.port = port_name
@@ -174,7 +260,7 @@ def main():
                 connection.exclusive = True
             with connection:
                 print(f"Recording measurements to {output}")
-                print("Only events/replies appear here. Type tuning commands + Enter; 'quit' or Ctrl+C exits.")
+                print("Measurements stay in robot RAM. Type tuning commands + Enter; 'quit' or Ctrl+C stops and downloads.")
                 commands = None
                 if not args.no_input:
                     commands = queue.Queue(maxsize=32)
@@ -183,6 +269,8 @@ def main():
                     monitor(connection, recorder, args.duration, commands)
                 except KeyboardInterrupt:
                     print("\nRecording stopped.")
+                    if not recorder.capture_complete:
+                        print("RAM capture was not fully downloaded or verified.", file=sys.stderr)
                 finally:
                     recorder.finish()
                     recorder.note(f"Session ended; {recorder.measurements} measurement rows saved.")
