@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -155,8 +156,33 @@ class RecorderTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertEqual(output.read_text(), "existing session\n")
 
+    def test_native_bluetooth_connection_address_channel_and_heartbeat(self):
+        stream = mock.Mock()
+        stream.sendall.return_value = None
+        stream.recv.side_effect = [b"# ready\n", b""]
+        with mock.patch.object(robot_monitor.socket, "socket", return_value=stream):
+            with robot_monitor.BluetoothConnection("AA:BB:CC:DD:EE:FF", 2) as connection:
+                stream.connect.assert_called_once_with(("AA:BB:CC:DD:EE:FF", 2))
+                connection.heartbeat()
+                connection.heartbeat()
+                stream.sendall.assert_called_once_with(b"ping\n")
+                self.assertEqual(connection.read(80), b"# ready\n")
+                with self.assertRaisesRegex(ConnectionError, "stop cannot be confirmed"):
+                    connection.read(80)
+        stream.close.assert_called_once()
+        for address, channel in [("invalid", 1), ("AA:BB:CC:DD:EE:FF", 0)]:
+            with self.assertRaises(ValueError):
+                robot_monitor.BluetoothConnection(address, channel)
+
     @unittest.skipUnless(os.name == "posix", "Pseudo-terminal integration test needs POSIX")
     def test_serial_session_records_quietly_forwards_commands_and_stops(self):
+        self.run_serial_session(bluetooth=False)
+
+    @unittest.skipUnless(os.name == "posix", "Pseudo-terminal integration test needs POSIX")
+    def test_bluetooth_serial_session_keeps_lease_and_downloads_capture(self):
+        self.run_serial_session(bluetooth=True)
+
+    def run_serial_session(self, bluetooth):
         master, slave = os.openpty()
         finished = threading.Event()
         received_commands = []
@@ -176,7 +202,8 @@ class RecorderTests(unittest.TestCase):
                         received_commands.append(command)
                         if command == "capture 1":
                             if not greeted:
-                                os.write(master, b"# Commands (newline): arm | stop\n")
+                                os.write(master, b"# BLUETOOTH_READY heartbeat_ms=400 timeout_ms=1500\n" if bluetooth
+                                         else b"# Commands (newline): arm | stop\n")
                                 greeted = True
                             os.write(master, b"# capture_enabled=1\n")
                         elif command == "status":
@@ -198,8 +225,8 @@ class RecorderTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as directory:
                 output = Path(directory) / "session.log"
                 process = subprocess.Popen(
-                    [sys.executable, str(SCRIPT), "--port", os.ttyname(slave),
-                     "--output", str(output), "--duration", "0.5"],
+                    [sys.executable, str(SCRIPT), "--bluetooth-port" if bluetooth else "--port", os.ttyname(slave),
+                     "--output", str(output), "--duration", "1.1" if bluetooth else "0.5"],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 )
                 try:
@@ -224,7 +251,11 @@ class RecorderTests(unittest.TestCase):
                 self.assertIn("> kp 123", content)
                 self.assertGreaterEqual(received_commands.count("capture 1"), 2)  # Re-subscribe after startup.
                 self.assertIn("kp 123", received_commands)
-                self.assertEqual(received_commands[-3:], ["stop", "log 0", "dump"])
+                if bluetooth:
+                    self.assertGreaterEqual(received_commands.count("ping"), 3)
+                else:
+                    self.assertNotIn("ping", received_commands)
+                self.assertEqual([c for c in received_commands if c != "ping"][-3:], ["stop", "log 0", "dump"])
                 self.assertNotIn("arm", received_commands)
         finally:
             finished.set()

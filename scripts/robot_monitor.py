@@ -7,6 +7,9 @@ import math
 import os
 from pathlib import Path
 import queue
+import re
+import select
+import socket
 import sys
 import threading
 import time
@@ -20,6 +23,81 @@ except ImportError:
 
 
 DEFAULT_LOG_DIRECTORY = Path(__file__).resolve().parents[1] / "outputs" / "logs"
+
+
+class BluetoothConnection:
+    """Serial-like byte stream with a lease heartbeat; never reconnects/rearms."""
+
+    def __init__(self, address, channel=1):
+        if not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", address):
+            raise ValueError("Bluetooth address must look like AA:BB:CC:DD:EE:FF.")
+        if not 1 <= channel <= 30:
+            raise ValueError("Bluetooth RFCOMM channel must be between 1 and 30.")
+        if not hasattr(socket, "AF_BLUETOOTH") or not hasattr(socket, "BTPROTO_RFCOMM"):
+            raise ValueError("This Python/OS has no native Bluetooth RFCOMM support. "
+                             "Pair the robot and use --bluetooth-port with its serial port instead.")
+        self.socket = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
+        try:
+            self.socket.settimeout(5)
+            self.socket.connect((address, channel))
+            self.socket.settimeout(0.1)
+        except BaseException:
+            self.socket.close()
+            raise
+        self.last_heartbeat = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.socket.close()
+
+    @property
+    def in_waiting(self):
+        return 4096 if select.select([self.socket], [], [], 0)[0] else 0
+
+    def read(self, count):
+        try:
+            data = self.socket.recv(count)
+        except socket.timeout:
+            return b""
+        if not data:
+            raise ConnectionError("Bluetooth connection closed; stop cannot be confirmed. "
+                                  "The robot's wireless lease should disarm it; reconnect and check status.")
+        return data
+
+    def write(self, data):
+        self.socket.settimeout(0.5)
+        try:
+            self.socket.sendall(data)
+        finally:
+            self.socket.settimeout(0.1)
+        return len(data)
+
+    def heartbeat(self):
+        now = time.monotonic()
+        if now - self.last_heartbeat >= 0.4:
+            self.write(b"ping\n")
+            self.last_heartbeat = now
+
+
+class BluetoothSerialConnection(serial.Serial):
+    """Heartbeat support for an OS-provided Bluetooth serial/COM port."""
+
+    last_heartbeat = 0
+
+    def heartbeat(self):
+        now = time.monotonic()
+        if now - self.last_heartbeat >= 0.4:
+            if self.write(b"ping\n") != 5:
+                raise serial.SerialTimeoutException("Incomplete Bluetooth heartbeat")
+            self.last_heartbeat = now
+
+
+def keep_alive(connection):
+    heartbeat = getattr(connection, "heartbeat", None)
+    if heartbeat is not None:
+        heartbeat()
 
 
 def is_measurement(line):
@@ -119,7 +197,7 @@ class Recorder:
             lines.append(line)
         self.log_file.flush()
         if len(self.pending) > 65536:
-            raise ValueError("Serial data has no line breaks; check the baud rate.")
+            raise ValueError("Robot data has no line breaks; check the connection.")
         return lines
 
     def finish(self):
@@ -146,7 +224,7 @@ def send_command(connection, recorder, command):
         raise ValueError("Commands must be 1–79 ASCII characters on one line.")
     data = (command + "\n").encode("ascii")
     if connection.write(data) != len(data):
-        raise serial.SerialTimeoutException("Incomplete serial command write")
+        raise serial.SerialTimeoutException("Incomplete command write")
     recorder.note(f"> {command}")
 
 
@@ -160,6 +238,7 @@ def download_capture(connection, recorder, timeout=180, idle_timeout=5):
         send_command(connection, recorder, "dump")
     started = last_data = time.monotonic()
     while not recorder.capture_complete:
+        keep_alive(connection)
         now = time.monotonic()
         if now - started >= timeout or now - last_data >= idle_timeout:
             raise ValueError("RAM capture download timed out; the file is incomplete and motors were requested to stop.")
@@ -177,10 +256,12 @@ def download_capture(connection, recorder, timeout=180, idle_timeout=5):
 def monitor(connection, recorder, duration=None, commands=None):
     started = time.monotonic()
     try:
+        keep_alive(connection)
         send_command(connection, recorder, "log 0")
         send_command(connection, recorder, "capture 1")
         send_command(connection, recorder, "status")
         while duration is None or time.monotonic() - started < duration:
+            keep_alive(connection)
             if commands is not None:
                 for _ in range(16):
                     try:
@@ -201,7 +282,7 @@ def monitor(connection, recorder, duration=None, commands=None):
             for line in recorder.receive(data):
                 # Opening a USB port can reboot the ESP32. Subscribe again once
                 # startup completes, even if the first request arrived too early.
-                if line.startswith("# Commands (newline):"):
+                if line.startswith(("# Commands (newline):", "# BLUETOOTH_READY")):
                     send_command(connection, recorder, "log 0")
                     send_command(connection, recorder, "capture 1")
                     send_command(connection, recorder, "status")
@@ -230,7 +311,11 @@ def positive_duration(text):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", help="USB serial port; auto-detected when exactly one is present")
+    transport = parser.add_mutually_exclusive_group()
+    transport.add_argument("--port", help="USB serial port; auto-detected when exactly one is present")
+    transport.add_argument("--bluetooth", metavar="ADDRESS", help="Paired robot's Bluetooth MAC address (native RFCOMM)")
+    transport.add_argument("--bluetooth-port", metavar="PORT", help="Paired Bluetooth serial port, e.g. /dev/rfcomm0 or COM6")
+    parser.add_argument("--channel", type=int, default=1, help="Bluetooth RFCOMM channel (default 1)")
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--output", type=Path, help="New log file path (existing files are never overwritten)")
     parser.add_argument("--list", action="store_true", help="List serial ports and exit")
@@ -245,19 +330,25 @@ def main():
             print("No serial ports found.")
         return 0
     try:
-        port_name = choose_port(args.port, ports)
+        port_name = None if args.bluetooth else choose_port(args.bluetooth_port or args.port, ports)
         filename = "balance_robot_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f") + ".log"
         output = (args.output or DEFAULT_LOG_DIRECTORY / filename).expanduser().resolve()
         output.parent.mkdir(parents=True, exist_ok=True)
         with output.open("x", encoding="utf-8", buffering=1) as log_file:
             recorder = Recorder(log_file, capture_path=output.with_suffix(".capture.csv"))
-            recorder.note(f"Serial session: {port_name}, {args.baud} baud")
-            connection = serial.Serial(baudrate=args.baud, timeout=0.1, write_timeout=1)
-            connection.port = port_name
-            connection.dtr = False
-            connection.rts = False
-            if os.name == "posix":
-                connection.exclusive = True
+            if args.bluetooth:
+                recorder.note(f"Bluetooth session: {args.bluetooth}, RFCOMM channel {args.channel}")
+                connection = BluetoothConnection(args.bluetooth, args.channel)
+            else:
+                kind = "Bluetooth serial" if args.bluetooth_port else "USB serial"
+                recorder.note(f"{kind} session: {port_name}, {args.baud} baud")
+                connection_class = BluetoothSerialConnection if args.bluetooth_port else serial.Serial
+                connection = connection_class(baudrate=args.baud, timeout=0.1, write_timeout=1)
+                connection.port = port_name
+                connection.dtr = False
+                connection.rts = False
+                if os.name == "posix":
+                    connection.exclusive = True
             with connection:
                 print(f"Recording measurements to {output}")
                 print("Measurements stay in robot RAM. Type tuning commands + Enter; 'quit' or Ctrl+C stops and downloads.")

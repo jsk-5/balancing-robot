@@ -2,12 +2,21 @@
 #include <Wire.h>
 #include <MPU9250.h>
 #include <BalanceController.h>
+#include <StartupArming.h>
 #include <RamCapture.h>
+#include <TuningTransport.h>
 #include <soc/gpio_struct.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <new>
+#include <esp_heap_caps.h>
+
+#if CONFIG_FREERTOS_UNICORE
+#error "Wireless balancing requires a dual-core ESP32"
+#endif
+static_assert(configTICK_RATE_HZ >= 1000, "Control scheduling requires a 1 ms RTOS tick");
 
 using balance::Vector3;
 
@@ -49,15 +58,26 @@ const float ARM_ANGLE_DEG = 5;
 const uint32_t UPRIGHT_HOLD_US = 500000;
 const char TELEMETRY_HEADER[] = "ms,state,tilt_deg,acc_tilt_deg,rate_dps,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,acc_norm_g,acc_trust,heading_deg,mag_uT,mag_ok,temp_C,target_deg,error_deg,P,I,D,raw_accel_steps_s2,applied_accel_steps_s2,cmd_steps_s,saturated,accel_limited,dt_us,missed,i2c_errors,dropped_logs,kp,ki,kd,cmd_m_s,fall_latched\n";
 
-// 96,000 bytes: 2,000 samples, approximately 10 seconds at nominal 200 Hz.
-constexpr size_t CAPTURE_CAPACITY = 2000;
-balance::RamCapture<CAPTURE_CAPACITY> ramCapture;
+// Up to 10 seconds at 200 Hz. Reserve radio memory BEFORE sizing capture;
+// the WROOM32 has no PSRAM and a fixed 96 KB reservation can starve Bluedroid.
+constexpr size_t MAX_CAPTURE_CAPACITY = 2000;
+constexpr size_t CAPTURE_HEAP_RESERVE_BYTES = 64 * 1024;
+balance::CaptureRing *ramCapture = nullptr;
+balance::CaptureSample *captureStorage = nullptr;
 const char CAPTURE_HEADER[] = "capture_us,dt_us,tilt_deg,rate_dps,target_deg,P,I,D,raw_accel_steps_s2,applied_accel_steps_s2,cmd_steps_s,flags\n";
 const char *captureReason = "none";
 bool captureDumpActive = false;
 size_t captureDumpIndex = 0;
 uint8_t captureDumpStage = 0;
 uint32_t captureDumpCrc = 0xffffffff;
+uint32_t captureDumpSession = 0;
+uint32_t commandSession = 0;
+uint32_t armedSession = 0; // USB arm has no wireless lease.
+uint32_t controlMaxUs = 0;
+uint32_t controlMinIntervalUs = UINT32_MAX;
+uint32_t controlMaxIntervalUs = 0;
+uint32_t controlOverruns = 0;
+uint32_t controlRuns = 0;
 
 MPU9250 mpu;
 balance::AttitudeFilter attitude;
@@ -67,7 +87,10 @@ Vector3 gyroBiasDps;
 Vector3 accelerationG;
 Vector3 measuredGyroDps;
 Vector3 magFactoryScale{1, 1, 1};
-float uprightZSign = 1;
+// Confirmed in previous successful upright calibration logs. Lying-down
+// calibration must never infer this sign from the near-horizontal sensor Z.
+constexpr float UPRIGHT_Z_SIGN = 1;
+balance::StartupArming startupArming;
 int driveSign = 1;
 bool calibrated = false;
 bool imuHealthy = false;
@@ -157,24 +180,17 @@ void commandMotors(int stepsS)
     portEXIT_CRITICAL(&motorMux);
 }
 
-// Skip messages rather than waiting for serial output during control.
+// Skip messages rather than waiting for transport output during control.
 void message(const char *format, ...) __attribute__((format(printf, 1, 2)));
 void message(const char *format, ...)
 {
     char line[512];
     va_list arguments;
     va_start(arguments, format);
-    vsnprintf(line, sizeof(line), format, arguments);
+    int length = vsnprintf(line, sizeof(line), format, arguments);
     va_end(arguments);
-    size_t length = strlen(line);
-    if (Serial.availableForWrite() >= static_cast<int>(length))
-    {
-        Serial.write(reinterpret_cast<const uint8_t *>(line), length);
-    }
-    else
-    {
-        droppedLogs++;
-    }
+    if (length >= static_cast<int>(sizeof(line))) line[sizeof(line) - 2] = '\n';
+    if (!tuningTransport.broadcast(line)) droppedLogs++;
 }
 
 void recordCapture(bool terminal = false)
@@ -185,7 +201,7 @@ void recordCapture(bool terminal = false)
     if (pid.accelerationLimited) flags |= balance::CAPTURE_ACCEL_LIMITED;
     if (fallProtection.latched) flags |= balance::CAPTURE_FALL_LATCHED;
     if (terminal) flags |= balance::CAPTURE_TERMINAL;
-    ramCapture.push({micros(), sampleDtUs, attitude.tiltDeg, attitude.tiltRateDps,
+    ramCapture->push({micros(), sampleDtUs, attitude.tiltDeg, attitude.tiltRateDps,
                      pid.targetDeg, pid.pTerm, pid.iTerm, pid.dTerm,
                      pid.rawAccelerationStepsS2, pid.appliedAccelerationStepsS2,
                      commandedStepsS, flags});
@@ -194,8 +210,10 @@ void recordCapture(bool terminal = false)
 void disarm(const char *reason)
 {
     bool wasArmed = armed;
+    startupArming.onDisarm(wasArmed, strcmp(reason, "fallen") == 0, armedSession);
     bool changed = armed || strcmp(stateReason, reason) != 0;
     armed = false;
+    armedSession = 0;
     uprightSinceUs = 0;
     // Gate the ISR and cut STEP immediately, bypassing every PID/slew limit.
     portENTER_CRITICAL(&motorMux);
@@ -206,27 +224,30 @@ void disarm(const char *reason)
     if (MOTOR_ENABLE_PIN >= 0) digitalWrite(MOTOR_ENABLE_PIN, HIGH);
     // Preserve the last PID terms and requested speed before disarm resets them.
     // The terminal row is marked disarmed; its command is the pre-stop request.
-    if (wasArmed && ramCapture.enabled && !ramCapture.frozen)
+    if (wasArmed && ramCapture->enabled && !ramCapture->frozen)
     {
         recordCapture(true);
-        ramCapture.frozen = true;
+        ramCapture->frozen = true;
         captureReason = reason;
     }
     commandMotors(0);
     pid.reset();
     stateReason = reason;
     if (changed) message("# DISARMED: %s\n", reason);
+    if (startupArming.pending())
+        message("# Stand upright and hold still 0.5 s to rearm automatically. 'stop' cancels.\n");
 }
 
 void beginCaptureDump()
 {
     disarm("capture_dump");
     loggingEnabled = false;
-    if (!ramCapture.frozen) captureReason = "capture_dump";
-    ramCapture.frozen = true;
+    if (!ramCapture->frozen) captureReason = "capture_dump";
+    ramCapture->frozen = true;
     captureDumpIndex = 0;
     captureDumpStage = 0;
     captureDumpCrc = 0xffffffff;
+    captureDumpSession = commandSession;
     captureDumpActive = true;
 }
 
@@ -236,13 +257,13 @@ void sendCaptureDump()
     char line[512];
     if (captureDumpStage == 0)
         snprintf(line, sizeof(line), "# CAPTURE_BEGIN version=1 count=%lu overwritten=%lu reason=%s\n",
-                 static_cast<unsigned long>(ramCapture.count),
-                 static_cast<unsigned long>(ramCapture.overwritten), captureReason);
+                 static_cast<unsigned long>(ramCapture->count),
+                 static_cast<unsigned long>(ramCapture->overwritten), captureReason);
     else if (captureDumpStage == 1)
         snprintf(line, sizeof(line), "%s", CAPTURE_HEADER);
-    else if (captureDumpIndex < ramCapture.count)
+    else if (captureDumpIndex < ramCapture->count)
     {
-        const balance::CaptureSample &sample = ramCapture.at(captureDumpIndex);
+        const balance::CaptureSample &sample = ramCapture->at(captureDumpIndex);
         snprintf(line, sizeof(line), "%lu,%lu,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%ld,%lu\n",
                  static_cast<unsigned long>(sample.timeUs), static_cast<unsigned long>(sample.dtUs),
                  sample.tiltDeg, sample.rateDps, sample.targetDeg,
@@ -255,12 +276,10 @@ void sendCaptureDump()
                  static_cast<unsigned long>(captureDumpIndex),
                  static_cast<unsigned long>(~captureDumpCrc));
     size_t length = strlen(line);
-    // Backpressure pauses the download, never drops a capture row. Continue
-    // servicing the sensor and serial commands while the motors remain stopped.
-    if (Serial.availableForWrite() < static_cast<int>(length)) return;
-    Serial.write(reinterpret_cast<const uint8_t *>(line), length);
+    // Queue backpressure pauses capture production without waiting on IO.
+    if (!tuningTransport.send(line, captureDumpSession)) return;
     if (captureDumpStage < 2) captureDumpStage++;
-    else if (captureDumpIndex < ramCapture.count)
+    else if (captureDumpIndex < ramCapture->count)
     {
         captureDumpCrc = balance::captureCrc32(captureDumpCrc, line, length);
         captureDumpIndex++;
@@ -382,7 +401,7 @@ bool calibrateGyro()
     calibrated = false;
     imuHealthy = false;
     uprightSinceUs = 0;
-    message("# Hold the robot upright and completely still for gyro calibration (~3 seconds).\n");
+    message("# Lay the robot on its front or back on a flat surface; keep completely still for gyro calibration (~3 seconds).\n");
     Vector3 accelSum;
     Vector3 gyroSum;
     Vector3 gyroSquares;
@@ -422,30 +441,26 @@ bool calibrateGyro()
                                                     meanGyro.z * meanGyro.z};
     float accelMean = accelNormSum * scale;
     float accelVariance = accelNormSquares * scale - accelMean * accelMean;
-    float uprightAlignment = fabsf(meanAccel.normalized().z);
     bool excessiveBias = meanGyro.norm() > 5;
     bool gyroMoving = variance.x > 0.25f || variance.y > 0.25f || variance.z > 0.25f;
     bool accelMoving = accelVariance > 0.0004f;
     bool gravityInvalid = fabsf(accelMean - 1) > 0.15f;
-    bool notUpright = uprightAlignment < 0.95f;
     message("# Calibration gyro mean dps: %.3f,%.3f,%.3f; std dps: %.3f,%.3f,%.3f (max std 0.500)\n",
             meanGyro.x, meanGyro.y, meanGyro.z, sqrtf(fmaxf(0, variance.x)),
             sqrtf(fmaxf(0, variance.y)), sqrtf(fmaxf(0, variance.z)));
-    message("# Calibration accel norm: %.4f g; norm std: %.4f g (max 0.0200); upright Z: %.4f (min 0.9500)\n",
-            accelMean, sqrtf(fmaxf(0, accelVariance)), uprightAlignment);
-    if (excessiveBias || gyroMoving || accelMoving || gravityInvalid || notUpright)
+    message("# Calibration accel norm: %.4f g; norm std: %.4f g (max 0.0200); pose ax/ay/az %.4f,%.4f,%.4f g\n",
+            accelMean, sqrtf(fmaxf(0, accelVariance)), meanAccel.x, meanAccel.y, meanAccel.z);
+    if (excessiveBias || gyroMoving || accelMoving || gravityInvalid)
     {
-        disarm("calibration_moved_or_not_upright");
+        disarm("calibration_moved_or_invalid_gravity");
         if (excessiveBias) message("# Reject: mean gyro magnitude exceeds 5 dps (movement or excessive bias).\n");
         if (gyroMoving) message("# Reject: gyro variation exceeds 0.5 dps on at least one axis.\n");
         if (accelMoving) message("# Reject: acceleration magnitude variation exceeds 0.02 g.\n");
         if (gravityInvalid) message("# Reject: average acceleration magnitude is outside 0.85..1.15 g.\n");
-        if (notUpright) message("# Reject: sensor Z is more than about 18 degrees from vertical.\n");
-        message("# Support the robot firmly upright and retry 'calibrate'; motors remain disarmed.\n");
+        message("# Lay the robot still on a flat surface and retry 'calibrate'; motors remain disarmed.\n");
         return false;
     }
     gyroBiasDps = meanGyro;
-    uprightZSign = meanAccel.z >= 0 ? 1 : -1;
     attitude.reset(meanAccel);
     accelerationG = meanAccel;
     measuredGyroDps = {};
@@ -455,18 +470,32 @@ bool calibrateGyro()
     magAccepted = false;
     calibrated = true;
     imuHealthy = true;
-    disarm("ready");
-    message("# Gyro bias dps: %.4f,%.4f,%.4f; upright Z sign %.0f. Send 'zero' then 'arm'.\n",
-            gyroBiasDps.x, gyroBiasDps.y, gyroBiasDps.z, uprightZSign);
+    pid.targetDeg = 0;
+    pid.reset();
+    disarm("waiting_for_upright");
+    startupArming.prepare(commandSession);
+    message("# Gyro bias dps: %.4f,%.4f,%.4f; configured upright Z sign %.0f. Target 0 deg.\n",
+            gyroBiasDps.x, gyroBiasDps.y, gyroBiasDps.z, UPRIGHT_Z_SIGN);
+    message("# Calibration complete. Stand upright and hold still 0.5 s to arm automatically; repeat after a fall. 'stop' cancels.\n");
     return true;
 }
 
 void printStatus()
 {
+    message("# auto_arm_pending=%d auto_arm_session=%lu upright_z_sign=%.0f\n",
+            startupArming.pending(), static_cast<unsigned long>(startupArming.owner()), UPRIGHT_Z_SIGN);
+    message("# heap_free_bytes=%lu heap_min_bytes=%lu\n",
+            static_cast<unsigned long>(ESP.getFreeHeap()), static_cast<unsigned long>(ESP.getMinFreeHeap()));
+    message("# timing_runs=%lu control_max_us=%lu interval_min_us=%lu interval_max_us=%lu overruns=%lu missed=%lu bluetooth_state=%d wireless_session=%lu armed_session=%lu\n",
+            static_cast<unsigned long>(controlRuns), static_cast<unsigned long>(controlMaxUs),
+            static_cast<unsigned long>(controlRuns ? controlMinIntervalUs : 0),
+            static_cast<unsigned long>(controlMaxIntervalUs), static_cast<unsigned long>(controlOverruns),
+            static_cast<unsigned long>(missedPeriods), tuningTransport.radioState(),
+            static_cast<unsigned long>(tuningTransport.lease.current()), static_cast<unsigned long>(armedSession));
     message("# capture_enabled=%d capture_frozen=%d capture_count=%lu capture_capacity=%lu capture_overwritten=%lu capture_reason=%s\n",
-            ramCapture.enabled, ramCapture.frozen, static_cast<unsigned long>(ramCapture.count),
-            static_cast<unsigned long>(CAPTURE_CAPACITY),
-            static_cast<unsigned long>(ramCapture.overwritten), captureReason);
+            ramCapture->enabled, ramCapture->frozen, static_cast<unsigned long>(ramCapture->count),
+            static_cast<unsigned long>(ramCapture->getCapacity()),
+            static_cast<unsigned long>(ramCapture->overwritten), captureReason);
     message("# state=%s calibrated=%d kp=%.3f ki=%.3f kd=%.3f target=%.2f limit=%d accel=%.0f sign=%d tau=%.3f rate_hz=%.1f\n",
             armed ? "armed" : stateReason, calibrated, pid.kp, pid.ki, pid.kd, pid.targetDeg,
             userRateLimitStepsS, pid.maxAccelerationStepsS2, driveSign, attitude.fusionTauS,
@@ -480,21 +509,60 @@ void printStatus()
 
 void printHelp()
 {
-    message("# Commands (newline): arm | stop | zero | calibrate | status | header | help | log 0/1 | capture 0/1 | capture clear | dump\n"
-            "# Settings: kp 50 | ki 0 | kd 12 | target 0 | limit 0..%d | accel 30000 | sign 1/-1 | tau 0.5 | rate_hz 30\n"
-            "# limit 0 disables the optional speed cap (default). Pulse-generator ceiling remains. Hold upright/still 0.5 s before arm. Settings are RAM only.\n",
+    message("# Commands (newline): arm | stop | zero | calibrate | status | header | help | log 0/1 | capture 0/1 | capture clear | dump\n");
+    message("# Startup: calibrate lying still; target 0; auto-arm/rearm after upright/still 0.5 s. 'stop' cancels.\n");
+    message("# Extra: timing reset | bluetooth 0/1 (USB, disarmed)\n");
+    message("# Settings: kp 50 | ki 0 | kd 12 | target 0 | limit 0..%d | accel 30000 | sign 1/-1 | tau 0.5 | rate_hz 30\n",
             MAX_STEP_RATE_STEPS_S);
+    message("# limit 0 disables the optional speed cap (default). Pulse-generator ceiling remains. Hold upright/still 0.5 s before arm. Settings are RAM only.\n");
+}
+
+void startBalancing(uint32_t session, bool automatic)
+{
+    startupArming.cancel();
+    if (ramCapture->enabled)
+    {
+        ramCapture->clear();
+        captureReason = "none";
+    }
+    pid.reset();
+    portENTER_CRITICAL(&motorMux);
+    timerTimedOut = false;
+    portEXIT_CRITICAL(&motorMux);
+    commandMotors(0);
+    fallProtection.latched = false; // Explicit arm or one-shot successful calibration authorization.
+    if (MOTOR_ENABLE_PIN >= 0) digitalWrite(MOTOR_ENABLE_PIN, LOW);
+    armedSession = session;
+    armed = true;
+    portENTER_CRITICAL(&motorMux);
+    motorOutputEnabled = true;
+    portEXIT_CRITICAL(&motorMux);
+    stateReason = "armed";
+    if (automatic) message("# ARMED automatically: upright at target %.2f deg\n", pid.targetDeg);
+    else message("# ARMED\n");
 }
 
 void handleCommand(char *line)
 {
-    char *command = strtok(line, " \t");
+    char *saved = nullptr;
+    char *command = strtok_r(line, " \t", &saved);
     if (!command) return;
-    char *argument = strtok(nullptr, " \t");
-    char *extra = strtok(nullptr, " \t");
+    char *argument = strtok_r(nullptr, " \t", &saved);
+    char *extra = strtok_r(nullptr, " \t", &saved);
     if (extra)
     {
         message("# ERROR: too many arguments\n");
+        return;
+    }
+    if (strcmp(command, "timing") == 0 && argument && strcmp(argument, "reset") == 0)
+    {
+        if (armed) message("# ERROR: send 'stop' before resetting timing\n");
+        else
+        {
+            controlRuns = controlMaxUs = controlMaxIntervalUs = controlOverruns = missedPeriods = 0;
+            controlMinIntervalUs = UINT32_MAX;
+            printStatus();
+        }
         return;
     }
     if (captureDumpActive)
@@ -508,7 +576,7 @@ void handleCommand(char *line)
         if (armed) message("# ERROR: send 'stop' before clearing capture\n");
         else
         {
-            ramCapture.clear();
+            ramCapture->clear();
             captureReason = "none";
             printStatus();
         }
@@ -535,6 +603,7 @@ void handleCommand(char *line)
             }
             else
             {
+                startupArming.cancel();
                 pid.targetDeg = attitude.tiltDeg;
                 pid.reset();
                 uprightSinceUs = 0;
@@ -544,9 +613,13 @@ void handleCommand(char *line)
         else if (strcmp(command, "arm") == 0)
         {
             uint32_t nowUs = micros();
-            if (!calibrated)
+            if (commandSession && !tuningTransport.lease.fresh(commandSession, millis()))
             {
-                message("# Cannot arm: no valid gyro calibration. Support upright/still and send 'calibrate'.\n");
+                message("# Cannot arm: wireless heartbeat expired\n");
+            }
+            else if (!calibrated)
+            {
+                message("# Cannot arm: no valid gyro calibration. Lay still on a flat surface and send 'calibrate'.\n");
             }
             else if (!imuHealthy || nowUs - lastSampleUs > SENSOR_TIMEOUT_US)
             {
@@ -554,11 +627,11 @@ void handleCommand(char *line)
                         static_cast<unsigned long>((nowUs - lastSampleUs) / 1000));
             }
             else if (fabsf(attitude.tiltDeg - pid.targetDeg) > ARM_ANGLE_DEG
-                     || !fallProtection.uprightForArming(attitude.gravity, accelerationG, uprightZSign,
+                     || !fallProtection.uprightForArming(attitude.gravity, accelerationG, UPRIGHT_Z_SIGN,
                                                          pid.targetDeg, ARM_ANGLE_DEG))
             {
                 float targetRad = pid.targetDeg * balance::DEG_TO_RAD_F;
-                Vector3 targetGravity{sinf(targetRad), 0, uprightZSign * cosf(targetRad)};
+                Vector3 targetGravity{sinf(targetRad), 0, UPRIGHT_Z_SIGN * cosf(targetRad)};
                 float filteredErrorDeg = acosf(balance::clamp(attitude.gravity.normalized().dot(targetGravity), -1, 1))
                                          * balance::RAD_TO_DEG_F;
                 float rawErrorDeg = acosf(balance::clamp(accelerationG.normalized().dot(targetGravity), -1, 1))
@@ -580,24 +653,7 @@ void handleCommand(char *line)
             }
             else if (!armed)
             {
-                if (ramCapture.enabled)
-                {
-                    ramCapture.clear();
-                    captureReason = "none";
-                }
-                pid.reset();
-                portENTER_CRITICAL(&motorMux);
-                timerTimedOut = false;
-                portEXIT_CRITICAL(&motorMux);
-                commandMotors(0);
-                fallProtection.latched = false; // Explicit rearm after upright checks only.
-                if (MOTOR_ENABLE_PIN >= 0) digitalWrite(MOTOR_ENABLE_PIN, LOW);
-                armed = true;
-                portENTER_CRITICAL(&motorMux);
-                motorOutputEnabled = true;
-                portEXIT_CRITICAL(&motorMux);
-                stateReason = "armed";
-                message("# ARMED\n");
+                startBalancing(commandSession, false);
             }
         }
         else message("# ERROR: unknown command or missing value; send 'help'\n");
@@ -616,6 +672,7 @@ void handleCommand(char *line)
     else if (strcmp(command, "kd") == 0 && value >= 0 && value <= 5000) pid.kd = value;
     else if (strcmp(command, "target") == 0 && fabsf(value) <= 10)
     {
+        startupArming.cancel();
         pid.targetDeg = value;
         uprightSinceUs = 0;
     }
@@ -638,9 +695,18 @@ void handleCommand(char *line)
     }
     else if (strcmp(command, "capture") == 0 && (value == 0 || value == 1))
     {
-        if (armed) { message("# ERROR: send 'stop' before changing capture\n"); return; }
+        if (armed && ramCapture->enabled != (value == 1))
+        {
+            message("# ERROR: send 'stop' before changing capture\n");
+            return;
+        }
         // Repeated subscription after startup must not erase a frozen attempt.
-        ramCapture.enabled = value == 1;
+        ramCapture->enabled = value == 1;
+    }
+    else if (strcmp(command, "bluetooth") == 0 && (value == 0 || value == 1))
+    {
+        if (armed || commandSession) { message("# ERROR: bluetooth changes require USB and disarmed motors\n"); return; }
+        tuningTransport.setBluetooth(value == 1);
     }
     else if (strcmp(command, "log") == 0 && (value == 0 || value == 1))
     {
@@ -654,32 +720,25 @@ void handleCommand(char *line)
 
 void readCommands()
 {
-    static char line[80];
-    static size_t length = 0;
-    static bool overflow = false;
-    // Bound parsing work so an input flood cannot monopolize control.
-    for (int count = 0; count < 32 && Serial.available(); count++)
+    TuningCommand command;
+    // One queued command per control cycle; all mutable robot state has one owner.
+    if (tuningTransport.next(command) && tuningTransport.valid(command, millis()))
     {
-        char character = Serial.read();
-        if (character == '\r' || character == '\n')
-        {
-            if (overflow) message("# ERROR: command too long\n");
-            else if (length > 0) { line[length] = '\0'; handleCommand(line); }
-            length = 0;
-            overflow = false;
-        }
-        else if (length < sizeof(line) - 1 && !overflow) line[length++] = character;
-        else overflow = true;
+        commandSession = command.session;
+        handleCommand(command.line);
     }
 }
 
 void updateControl()
 {
     uint32_t nowUs = micros();
-    if (armed && nowUs - lastSampleUs > SENSOR_TIMEOUT_US) disarm("sensor_timeout");
-    if (nowUs - lastPollUs < CONTROL_INTERVAL_US) return;
+    if ((armed || startupArming.pending()) && nowUs - lastSampleUs > SENSOR_TIMEOUT_US) disarm("sensor_timeout");
     uint32_t pollElapsedUs = nowUs - lastPollUs;
-    missedPeriods += pollElapsedUs / CONTROL_INTERVAL_US - 1;
+    if (pollElapsedUs >= 2 * CONTROL_INTERVAL_US)
+        missedPeriods += pollElapsedUs / CONTROL_INTERVAL_US - 1;
+    controlMinIntervalUs = min(controlMinIntervalUs, pollElapsedUs);
+    controlMaxIntervalUs = max(controlMaxIntervalUs, pollElapsedUs);
+    controlRuns++;
     lastPollUs = nowUs;
     Vector3 accel;
     Vector3 gyro;
@@ -689,7 +748,7 @@ void updateControl()
     {
         imuHealthy = false;
         uprightSinceUs = 0;
-        if (armed && i2cErrors != errorsBefore) disarm("imu_read_error");
+        if ((armed || startupArming.pending()) && i2cErrors != errorsBefore) disarm("imu_read_error");
         return;
     }
     nowUs = micros();
@@ -714,7 +773,7 @@ void updateControl()
     if (sampleDtUs > MAX_CONTROL_GAP_US)
     {
         uprightSinceUs = 0;
-        if (armed) disarm("control_timing_gap");
+        if (armed || startupArming.pending()) disarm("control_timing_gap");
         attitude.reset(accel);
         return;
     }
@@ -727,12 +786,12 @@ void updateControl()
         disarm("invalid_attitude_recalibrate");
         return;
     }
-    bool upright = fallProtection.uprightForArming(attitude.gravity, accelerationG, uprightZSign,
+    bool upright = fallProtection.uprightForArming(attitude.gravity, accelerationG, UPRIGHT_Z_SIGN,
                                                   pid.targetDeg, ARM_ANGLE_DEG)
                    && attitude.gyroDps.norm() <= 10;
     if (!upright) uprightSinceUs = 0;
     else if (uprightSinceUs == 0) uprightSinceUs = nowUs;
-    if (armed && fallProtection.update(attitude.gravity, accelerationG, uprightZSign, pid.targetDeg))
+    if (armed && fallProtection.update(attitude.gravity, accelerationG, UPRIGHT_Z_SIGN, pid.targetDeg))
     {
         disarm("fallen");
     }
@@ -765,12 +824,10 @@ void logTelemetry()
             WHEEL_KINEMATICS.speedFromPulseRate(commandedStepsS), fallProtection.latched);
 }
 
-void setup()
+void setupRobot()
 {
     pid.maxRateStepsS = MAX_STEP_RATE_STEPS_S;
     fallProtection.fallAngleDeg = FALL_ANGLE_DEG;
-    Serial.setTxBufferSize(2048);
-    Serial.begin(115200);
     if (MOTOR_ENABLE_PIN >= 0)
     {
         pinMode(MOTOR_ENABLE_PIN, OUTPUT);
@@ -806,22 +863,124 @@ void setup()
         message("# FATAL: MPU9250/AK8963 setup failed; check power, SDA D21, SCL D23, address 0x68\n");
         while (true) delay(1000);
     }
+    ramCapture->enabled = true;
     calibrateGyro();
     printHelp();
     printStatus();
-    message("# Live measurements are off. The PC recorder enables RAM capture and downloads it on quit.\n");
+    message("# RAM capture is enabled. Live measurements are off; the PC recorder downloads capture on quit.\n");
+}
+
+void controlTask(void *)
+{
+    // Initialize Wire and the motor timer on the control core too. No other task
+    // accesses sensors, PID, capture data, arming state or motor configuration.
+    setupRobot();
+    TickType_t wake = xTaskGetTickCount();
+    lastPollUs = micros();
+    for (;;)
+    {
+        vTaskDelayUntil(&wake, pdMS_TO_TICKS(5));
+        uint32_t startedUs = micros();
+        bool watchdogExpired;
+        portENTER_CRITICAL(&motorMux);
+        watchdogExpired = timerTimedOut;
+        portEXIT_CRITICAL(&motorMux);
+        if (armed && watchdogExpired) disarm("step_watchdog");
+        if (tuningTransport.takeStop()) disarm("user_stop");
+        if (armed && armedSession && !tuningTransport.lease.fresh(armedSession, millis()))
+            disarm("wireless_lost");
+        if (captureDumpActive && captureDumpSession
+            && !tuningTransport.lease.fresh(captureDumpSession, millis()))
+            captureDumpActive = false; // Frozen data retained for a new explicit dump.
+        uint32_t session = tuningTransport.lease.current();
+        bool wasPending = startupArming.pending();
+        startupArming.observeLink(session, tuningTransport.lease.fresh(session, millis()));
+        if (wasPending && !startupArming.pending()) disarm("wireless_lost_before_arm");
+        updateControl();
+        bool wasCalibrated = calibrated;
+        uint32_t beforeCommandsUs = micros();
+        readCommands();
+        // A stop can arrive while a disarmed calibration command is running.
+        if (tuningTransport.takeStop()) disarm("user_stop");
+        uint32_t autoSession = startupArming.owner();
+        bool autoSafe = calibrated && imuHealthy && !armed && !captureDumpActive
+                        && micros() - lastSampleUs <= SENSOR_TIMEOUT_US
+                        && (autoSession == 0 || tuningTransport.lease.fresh(autoSession, millis()))
+                        && fallProtection.uprightForArming(attitude.gravity, accelerationG, UPRIGHT_Z_SIGN, pid.targetDeg, ARM_ANGLE_DEG)
+                        && attitude.gyroDps.norm() <= 10;
+        if (startupArming.consumeIfReady(autoSafe, uprightSinceUs, micros(), UPRIGHT_HOLD_US))
+            startBalancing(autoSession, true);
+        if (captureDumpActive) sendCaptureDump();
+        else logTelemetry();
+        // Calibration intentionally takes seconds, but only while disarmed.
+        // Resynchronise after it rather than running catch-up control cycles.
+        if (micros() - beforeCommandsUs > 100000 || wasCalibrated != calibrated)
+        {
+            wake = xTaskGetTickCount();
+            lastPollUs = micros();
+        }
+        else
+        {
+            uint32_t elapsedUs = micros() - startedUs;
+            // Report the full cycle including bounded command/output work.
+            controlMaxUs = max(controlMaxUs, elapsedUs);
+            if (elapsedUs >= CONTROL_INTERVAL_US) controlOverruns++;
+        }
+        // Avoid catch-up bursts if any cycle exceeds its budget.
+        if (xTaskGetTickCount() - wake >= pdMS_TO_TICKS(5)) wake = xTaskGetTickCount();
+    }
+}
+
+void setup()
+{
+    Serial.setTxBufferSize(2048);
+    Serial.begin(115200);
+    // Keep STEP low throughout radio startup, including failure paths.
+    pinMode(STEP_1, OUTPUT);
+    pinMode(STEP_2, OUTPUT);
+    digitalWrite(STEP_1, LOW);
+    digitalWrite(STEP_2, LOW);
+    if (MOTOR_ENABLE_PIN >= 0)
+    {
+        pinMode(MOTOR_ENABLE_PIN, OUTPUT);
+        digitalWrite(MOTOR_ENABLE_PIN, HIGH);
+    }
+    // Start the complete Bluetooth stack before making the large optional
+    // capture allocation. Some Bluedroid startup paths dereference failed
+    // allocations instead of returning a clean out-of-memory error.
+    if (!tuningTransport.begin())
+    {
+        Serial.println("# FATAL: cannot start transport; motors not started");
+        while (true) delay(1000);
+    }
+    constexpr uint32_t heapCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    size_t capacity = balance::captureCapacityForHeap(
+        heap_caps_get_free_size(heapCaps), heap_caps_get_largest_free_block(heapCaps),
+        CAPTURE_HEAP_RESERVE_BYTES, MAX_CAPTURE_CAPACITY);
+    // A fragmented heap may reject an allocation near its largest block size.
+    // Fall back to a smaller ring rather than consuming the radio's reserve.
+    while (capacity >= 100 && !captureStorage)
+    {
+        captureStorage = static_cast<balance::CaptureSample *>(
+            heap_caps_calloc(capacity, sizeof(balance::CaptureSample), heapCaps));
+        if (!captureStorage) capacity /= 2;
+    }
+    if (captureStorage) ramCapture = new (std::nothrow) balance::CaptureRing(captureStorage, capacity);
+    if (!ramCapture
+        || xTaskCreatePinnedToCore(controlTask, "balance", 8192, nullptr, 4, nullptr, 1) != pdPASS)
+    {
+        tuningTransport.send("# FATAL: insufficient internal RAM for capture/control; motors not started\n", 0);
+        while (true) delay(1000);
+    }
+    char announcement[160];
+    snprintf(announcement, sizeof(announcement),
+             "# RAM capture: %lu samples (~%.2f seconds); heap reserve %lu bytes\n",
+             static_cast<unsigned long>(capacity), capacity / 200.0,
+             static_cast<unsigned long>(CAPTURE_HEAP_RESERVE_BYTES));
+    tuningTransport.send(announcement, 0);
 }
 
 void loop()
 {
-    bool watchdogExpired;
-    portENTER_CRITICAL(&motorMux);
-    watchdogExpired = timerTimedOut;
-    portEXIT_CRITICAL(&motorMux);
-    if (armed && watchdogExpired) disarm("step_watchdog");
-    updateControl();
-    readCommands();
-    if (captureDumpActive) sendCaptureDump();
-    else logTelemetry();
-    delay(1);
+    delay(1000); // Arduino's idle loop does no robot or networking work.
 }

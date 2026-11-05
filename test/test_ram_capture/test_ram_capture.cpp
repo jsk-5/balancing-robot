@@ -36,6 +36,38 @@ int main()
     capture.push(sample);
     assert(capture.count == 1 && capture.at(0).commandStepsS == 0);
 
+    // Runtime-sized buffers obey the same chronological/freeze semantics.
+    balance::CaptureSample storage[4]{};
+    storage[3].timeUs = 0xfeedbeef; // Sentinel outside the selected capacity.
+    balance::CaptureRing runtime(storage, 3);
+    runtime.enabled = true;
+    for (uint32_t index = 0; index < 5; index++)
+    {
+        sample.timeUs = index;
+        runtime.push(sample);
+    }
+    assert(runtime.getCapacity() == 3 && runtime.count == 3 && runtime.overwritten == 2);
+    assert(runtime.at(0).timeUs == 2 && runtime.at(2).timeUs == 4);
+    assert(storage[3].timeUs == 0xfeedbeef);
+    runtime.frozen = true;
+    runtime.push(sample);
+    assert(runtime.overwritten == 2);
+    runtime.clear();
+    assert(runtime.enabled && !runtime.frozen && runtime.count == 0);
+    balance::CaptureRing absent(nullptr, 2000);
+    absent.enabled = true;
+    absent.push(sample);
+    assert(absent.getCapacity() == 0 && absent.count == 0);
+
+    // Never spend the reserved heap, and respect fragmented-block limits.
+    constexpr size_t reserve = 65536;
+    assert(balance::captureCapacityForHeap(reserve, reserve, reserve, 2000) == 0);
+    assert(balance::captureCapacityForHeap(reserve - 1, reserve, reserve, 2000) == 0);
+    assert(balance::captureCapacityForHeap(reserve + 4800, 10000, reserve, 2000) == 100);
+    assert(balance::captureCapacityForHeap(reserve + 4800, 480, reserve, 2000) == 10);
+    assert(balance::captureCapacityForHeap(300000, 200000, reserve, 2000) == 2000);
+    assert(balance::captureCapacityForHeap(reserve + 4799, 10000, reserve, 2000) == 99);
+
     const char *known = "123456789";
     uint32_t crc = balance::captureCrc32(0xffffffff, known, strlen(known));
     assert(~crc == 0xcbf43926);

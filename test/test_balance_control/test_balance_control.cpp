@@ -1,4 +1,5 @@
 #include <BalanceController.h>
+#include <StartupArming.h>
 #include <assert.h>
 #include <initializer_list>
 #include <stdio.h>
@@ -253,6 +254,97 @@ void testFallProtection()
     }
 }
 
+void testFrontAndBackCalibrationPoseToUpright()
+{
+    for (float zSign : {1.0f, -1.0f})
+    {
+        for (float face : {1.0f, -1.0f})
+        {
+            AttitudeFilter filter;
+            FallProtection protection;
+            // Initial gravity comes from the lying pose; it is not zeroed.
+            Vector3 lying{face, 0, 0};
+            filter.reset(lying);
+            near(filter.tiltDeg, 90 * face);
+            assert(!protection.uprightForArming(filter.gravity, lying, zSign, 0, 5));
+            for (int index = 1; index <= 200; index++)
+            {
+                float angle = index * 0.005f * 90 * DEG_TO_RAD_F;
+                Vector3 acceleration{face * cosf(angle), 0, zSign * sinf(angle)};
+                filter.update(acceleration, {0, face * zSign * 90, 0}, 0.005f);
+            }
+            Vector3 upright{0, 0, zSign};
+            for (int index = 0; index < 200; index++) filter.update(upright, {}, 0.005f);
+            near(filter.tiltDeg, 0, 0.2f);
+            assert(protection.uprightForArming(filter.gravity, upright, zSign, 0, 5));
+            // Opposite Z is inverted, even though its X tilt is also zero.
+            assert(!protection.uprightForArming(filter.gravity, {0, 0, -zSign}, zSign, 0, 5));
+        }
+    }
+}
+
+void testOneShotAutomaticArming()
+{
+    StartupArming startup;
+    assert(!startup.consumeIfReady(true, 100, 600100, 500000));
+    startup.prepare(0);
+    assert(startup.pending());
+    assert(!startup.consumeIfReady(false, 100, 600100, 500000)); // Lying/moving/unhealthy.
+    assert(!startup.consumeIfReady(true, 0, 600100, 500000)); // Stillness reset.
+    assert(!startup.consumeIfReady(true, 100, 500099, 500000));
+    assert(startup.consumeIfReady(true, 100, 500100, 500000));
+    assert(!startup.consumeIfReady(true, 100, 600100, 500000)); // Needs a new fall/calibration authorization.
+    startup.prepare(0);
+    startup.cancel(); // Explicit stop/fault/dump/target override.
+    assert(!startup.consumeIfReady(true, 100, 600100, 500000));
+
+    startup.prepare(0);
+    startup.observeLink(4, true);
+    assert(startup.owner() == 4 && startup.pending());
+    startup.observeLink(0, false);
+    assert(!startup.pending());
+    startup.prepare(4);
+    startup.observeLink(5, true); // A reconnect is not the original authorization.
+    assert(!startup.pending());
+    startup.prepare(4);
+    startup.observeLink(4, false); // Heartbeat timeout.
+    assert(!startup.pending());
+    startup.prepare(0);
+    startup.observeLink(0, false); // Standalone startup does not require a laptop.
+    assert(startup.pending());
+    startup.prepare(4); // Fresh explicit calibration authorizes a new start.
+    startup.observeLink(4, true);
+    assert(startup.consumeIfReady(true, UINT32_MAX - 300000, 300000, 500000));
+}
+
+void testAutomaticRearmingAfterFalls()
+{
+    StartupArming startup;
+    for (int attempt = 0; attempt < 3; attempt++)
+    {
+        startup.onDisarm(true, true, 4);
+        assert(startup.pending() && startup.owner() == 4);
+        startup.observeLink(4, true);
+        assert(!startup.consumeIfReady(false, 0, 900000, 500000)); // Still lying.
+        assert(!startup.consumeIfReady(true, 900000, 1399999, 500000));
+        assert(startup.consumeIfReady(true, 900000, 1400000, 500000));
+        assert(!startup.pending());
+    }
+    startup.onDisarm(true, true, 4);
+    startup.onDisarm(false, false, 0); // stop/dump/fault revokes pending restart.
+    assert(!startup.pending());
+    startup.onDisarm(true, false, 4); // A fault while armed is not a fall recovery.
+    assert(!startup.pending());
+    startup.onDisarm(false, true, 0); // Initial lying pose cannot authorize a start.
+    assert(!startup.pending());
+    startup.onDisarm(true, true, 4);
+    startup.observeLink(5, true); // Preserve the original Bluetooth owner.
+    assert(!startup.pending());
+    startup.onDisarm(true, true, 0); // Standalone recovery remains available.
+    startup.observeLink(0, false);
+    assert(startup.consumeIfReady(true, 100, 500100, 500000));
+}
+
 int main()
 {
     testStationaryAndVibration();
@@ -265,5 +357,8 @@ int main()
     testPhysicalSpeedCap();
     testControllerAtPulseCeiling();
     testFallProtection();
+    testFrontAndBackCalibrationPoseToUpright();
+    testOneShotAutomaticArming();
+    testAutomaticRearmingAfterFalls();
     puts("All balance controller tests passed.");
 }
