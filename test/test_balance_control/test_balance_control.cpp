@@ -361,23 +361,33 @@ void testFallThenFreefallRecoveryRegression()
     assert(!startup.consumeIfReady(true, 1000000, 1499999, 500000));
     assert(startup.consumeIfReady(true, 1000000, 1500000, 500000));
 
-    // This exception never creates authorization, nor survives deliberate stop.
+    // Only a stop from active balancing creates recovery authorization.
     startup.onDisarm(false, "imu_range_or_freefall", 0);
     assert(!startup.pending());
     startup.onDisarm(true, "imu_range_or_freefall", 7);
+    assert(startup.pending() && startup.owner() == 7);
+    startup.onDisarm(false, "imu_range_or_freefall", 0);
+    assert(startup.pending() && startup.owner() == 7);
+    startup.observeLink(7, true);
+    assert(!startup.consumeIfReady(false, 0, 1000000, 500000));
+    assert(!startup.consumeIfReady(true, 1000000, 1499999, 500000));
+    assert(startup.consumeIfReady(true, 1000000, 1500000, 500000));
     assert(!startup.pending());
     startup.onDisarm(true, "fallen", 7);
     startup.onDisarm(false, "user_stop", 0);
     startup.onDisarm(false, "imu_range_or_freefall", 0);
     assert(!startup.pending());
+    startup.onDisarm(true, "imu_range_or_freefall", 0);
+    startup.observeLink(0, false); // Standalone range/freefall recovery.
+    assert(startup.consumeIfReady(true, 100, 500100, 500000));
     for (const char *reason : {"user_stop", "imu_read_error", "sensor_timeout",
                               "control_timing_gap", "wireless_lost", "invalid_attitude_recalibrate"})
     {
-        startup.onDisarm(true, "fallen", 7);
+        startup.onDisarm(true, "imu_range_or_freefall", 7);
         startup.onDisarm(false, reason, 0);
         assert(!startup.pending());
     }
-    startup.onDisarm(true, "fallen", 7);
+    startup.onDisarm(true, "imu_range_or_freefall", 7);
     startup.onDisarm(false, "imu_range_or_freefall", 0);
     startup.observeLink(0, false);
     assert(!startup.pending()); // Original Bluetooth supervision remains intact.
