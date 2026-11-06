@@ -399,13 +399,13 @@ bool calibrateGyro()
     magAccepted = false;
     calibrated = true;
     imuHealthy = true;
-    pid.targetDeg = 0;
+    // Gyro calibration must preserve the user's neutral balance-angle trim.
     velocity.targetMps = 0;
     pid.reset();
     disarm("waiting_for_upright");
     startupArming.prepare(commandSession);
-    message("# Gyro bias dps: %.4f,%.4f,%.4f; configured upright Z sign %.0f. Target 0 deg.\n",
-            gyroBiasDps.x, gyroBiasDps.y, gyroBiasDps.z, UPRIGHT_Z_SIGN);
+    message("# Gyro bias dps: %.4f,%.4f,%.4f; configured upright Z sign %.0f. Target %.2f deg.\n",
+            gyroBiasDps.x, gyroBiasDps.y, gyroBiasDps.z, UPRIGHT_Z_SIGN, pid.targetDeg);
     message("# Calibration complete. Stand upright and hold still 0.5 s to arm automatically; repeat after a fall. 'stop' cancels.\n");
     return true;
 }
@@ -440,7 +440,7 @@ void printStatus()
 void printHelp()
 {
     message("# Commands (newline): arm | stop | zero | calibrate | status | header | help | log 0/1\n");
-    message("# Startup: calibrate lying still; target 0; auto-arm/rearm after upright/still 0.5 s. 'stop' cancels.\n");
+    message("# Startup: calibrate lying still; preserve configured target; auto-arm/rearm after upright/still 0.5 s at target. 'stop' cancels.\n");
     message("# Velocity: velocity 0/1 (disarmed) | vtarget 0 (m/s) | vkp 4.5 | vki 0 | vmax >=0 (deg, no upper limit) | vslew >=0.1 (deg/s, no upper limit)\n");
     message("# Extra: timing reset | bluetooth 0/1 (USB, disarmed)\n");
     message("# Settings: kp 50 | ki 0 | kd 12 | target 0 | limit 0..%d | accel 30000 | sign 1/-1 | tau 0.5 | rate_hz 30\n",

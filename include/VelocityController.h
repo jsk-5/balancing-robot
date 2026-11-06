@@ -15,8 +15,8 @@ public:
     float targetMps = 0;
     float kp = 4.5; // deg / (m/s)
     float ki = 0; // deg / ((m/s) * s); start with proportional control.
-    float maxLeanDeg = 10;
-    float slewDegS = 5;
+    float maxLeanDeg = 20;
+    float slewDegS = 100;
     float estimatedMps = 0;
     float rawMps = 0;
     float offsetDeg = 0;
