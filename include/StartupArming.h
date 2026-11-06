@@ -6,8 +6,9 @@
 namespace balance
 {
 // Calibration authorizes the initial upright start. A fall from active
-// balancing authorizes another upright start. Range/freefall samples while
-// already waiting preserve that authorization, but never create it. Explicit
+// balancing or a range/freefall stop from active balancing authorizes another
+// upright start. Range/freefall samples while already waiting preserve that
+// authorization, but never create it from an unrelated disarmed state. Explicit
 // stops, other faults and lost tuning sessions cancel it.
 class StartupArming
 {
@@ -26,13 +27,11 @@ public:
 
     void onDisarm(bool wasArmed, const char *reason, uint32_t armedSession)
     {
-        if (strcmp(reason, "fallen") == 0)
+        if (strcmp(reason, "fallen") == 0 || strcmp(reason, "imu_range_or_freefall") == 0)
         {
             if (wasArmed) prepare(armedSession);
             return;
         }
-        if (!wasArmed && waiting && strcmp(reason, "imu_range_or_freefall") == 0)
-            return; // A fall/handling transient must not erase the pending owner.
         cancel();
     }
 

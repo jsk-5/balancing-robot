@@ -457,7 +457,7 @@ void startBalancing(uint32_t session, bool automatic)
     timerTimedOut = false;
     portEXIT_CRITICAL(&motorMux);
     commandMotors(0);
-    fallProtection.latched = false; // Explicit arm or one-shot successful calibration authorization.
+    fallProtection.latched = false; // Explicit arm or authorized upright startup/recovery.
     if (MOTOR_ENABLE_PIN >= 0) digitalWrite(MOTOR_ENABLE_PIN, LOW);
     armedSession = session;
     armed = true;
