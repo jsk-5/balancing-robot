@@ -1,5 +1,8 @@
 # Estimated velocity control — 5 November 2026
 
+> Updated 6 November 2026: RAM capture and `capture`/`dump` commands have been removed. The monitor now saves 10 Hz live telemetry directly on the laptop; use `robot_monitor.py --plot` for live graphs. See [the current workflow](15-live-telemetry.md). Capture/download details below describe the earlier implementation. Balance control remains at 200 Hz.
+
+
 The firmware now aims for both the neutral balance angle and **0 m/s estimated wheel velocity** by default. A 20 Hz outer PI controller adds a small lean offset to the 200 Hz angle controller. It does not force STEP rate to zero: the robot must keep moving its wheels to catch itself and brake.
 
 ## Speed estimate and control direction

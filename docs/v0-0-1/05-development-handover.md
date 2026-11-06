@@ -1,5 +1,8 @@
 # Development handover — 23 October 2026
 
+> Updated 6 November 2026: RAM capture and `capture`/`dump` commands have been removed. The monitor now saves 10 Hz live telemetry directly on the laptop; use `robot_monitor.py --plot` for live graphs. See [the current workflow](15-live-telemetry.md). Capture/download details below describe the earlier implementation. Balance control remains at 200 Hz.
+
+
 ## Current implementation
 
 The v0.1 goal is PID balancing. As of 5 November 2026, `src/main.cpp` implements filtered X-axis tilt estimation and a nominal 200 Hz PID driving both motors through a hardware step timer. It includes stationary gyro calibration, live serial tuning, full-rate RAM capture and PC download via `scripts/robot_monitor.py` (live telemetry off by default), integral anti-windup, speed/acceleration limits and fall/sensor/watchdog stops. Motor 1 remains inverted. Motors start disarmed; send `zero`, hold upright/still for 0.5 s, then `arm` after calibration. The physical wheel-speed cap has been removed. Current source defaults are Kp 1400, Ki 100, Kd 70; stable operation with these gains remains unverified. `limit 0` disables the optional speed cap; positive values set a per-motor pulse rate. The 20 kHz step generator retains a 10000 pulses/s implementation ceiling. Wheel-speed conversion uses 100 mm wheels, 200 full steps/revolution and 1/8 stepping. Falls latch off and immediately gate STEP outputs; optional enable wiring can also release coil holding torque. See [PID implementation and tuning](10-pid-balancing-and-tuning.md). Build and host controller tests pass; hardware stability and gains remain unverified.

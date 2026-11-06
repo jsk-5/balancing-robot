@@ -1,5 +1,8 @@
 # Bluetooth PID tuning — 5 November 2026
 
+> Updated 6 November 2026: RAM capture and `capture`/`dump` commands have been removed. The monitor now saves 10 Hz live telemetry directly on the laptop; use `robot_monitor.py --plot` for live graphs. See [the current workflow](15-live-telemetry.md). Capture/download details below describe the earlier implementation. Balance control remains at 200 Hz.
+
+
 The original ESP32/WROOM32 in the `denky32` configuration now advertises as **BalanceRobot** using Bluetooth Classic Serial Port Profile (SPP). Wi-Fi is not started. This is laptop Bluetooth serial, rather than BLE; use a Classic SPP-capable computer or terminal. The existing USB workflow remains available.
 
 ## Connect

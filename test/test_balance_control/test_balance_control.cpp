@@ -295,7 +295,7 @@ void testOneShotAutomaticArming()
     assert(startup.consumeIfReady(true, 100, 500100, 500000));
     assert(!startup.consumeIfReady(true, 100, 600100, 500000)); // Needs a new fall/calibration authorization.
     startup.prepare(0);
-    startup.cancel(); // Explicit stop/fault/dump/target override.
+    startup.cancel(); // Explicit stop/fault/target override.
     assert(!startup.consumeIfReady(true, 100, 600100, 500000));
 
     startup.prepare(0);
@@ -331,7 +331,7 @@ void testAutomaticRearmingAfterFalls()
         assert(!startup.pending());
     }
     startup.onDisarm(true, "fallen", 4);
-    startup.onDisarm(false, "user_stop", 0); // stop/dump/fault revokes pending restart.
+    startup.onDisarm(false, "user_stop", 0); // stop/fault revokes pending restart.
     assert(!startup.pending());
     startup.onDisarm(true, "imu_read_error", 4); // A fault while armed is not a fall recovery.
     assert(!startup.pending());
@@ -347,7 +347,7 @@ void testAutomaticRearmingAfterFalls()
 
 void testFallThenFreefallRecoveryRegression()
 {
-    // Reproduce the hardware log: a fall first freezes capture/stops motors,
+    // Reproduce the hardware log: a fall first stops motors,
     // then handling produces an out-of-range/freefall sample while disarmed.
     StartupArming startup;
     startup.onDisarm(true, "fallen", 7);
@@ -370,7 +370,7 @@ void testFallThenFreefallRecoveryRegression()
     startup.onDisarm(false, "user_stop", 0);
     startup.onDisarm(false, "imu_range_or_freefall", 0);
     assert(!startup.pending());
-    for (const char *reason : {"capture_dump", "imu_read_error", "sensor_timeout",
+    for (const char *reason : {"user_stop", "imu_read_error", "sensor_timeout",
                               "control_timing_gap", "wireless_lost", "invalid_attitude_recalibrate"})
     {
         startup.onDisarm(true, "fallen", 7);

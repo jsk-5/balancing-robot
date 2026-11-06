@@ -4,15 +4,12 @@
 #include <BalanceController.h>
 #include <StartupArming.h>
 #include <VelocityController.h>
-#include <RamCapture.h>
 #include <TuningTransport.h>
 #include <soc/gpio_struct.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <new>
-#include <esp_heap_caps.h>
 
 #if CONFIG_FREERTOS_UNICORE
 #error "Wireless balancing requires a dual-core ESP32"
@@ -59,19 +56,6 @@ const float ARM_ANGLE_DEG = 5;
 const uint32_t UPRIGHT_HOLD_US = 500000;
 const char TELEMETRY_HEADER[] = "ms,state,tilt_deg,acc_tilt_deg,rate_dps,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,acc_norm_g,acc_trust,heading_deg,mag_uT,mag_ok,temp_C,target_deg,error_deg,P,I,D,raw_accel_steps_s2,applied_accel_steps_s2,cmd_steps_s,saturated,accel_limited,dt_us,missed,i2c_errors,dropped_logs,kp,ki,kd,cmd_m_s,fall_latched,velocity_est_m_s,velocity_target_m_s,base_target_deg,effective_target_deg,velocity_offset_deg,velocity_P,velocity_I,velocity_limited\n";
 
-// Up to 10 seconds at 200 Hz. Reserve radio memory BEFORE sizing capture;
-// the WROOM32 has no PSRAM and a fixed 96 KB reservation can starve Bluedroid.
-constexpr size_t MAX_CAPTURE_CAPACITY = 2000;
-constexpr size_t CAPTURE_HEAP_RESERVE_BYTES = 64 * 1024;
-balance::CaptureRing *ramCapture = nullptr;
-balance::CaptureSample *captureStorage = nullptr;
-const char CAPTURE_HEADER[] = "capture_us,dt_us,tilt_deg,rate_dps,target_deg,P,I,D,raw_accel_steps_s2,applied_accel_steps_s2,cmd_steps_s,flags,base_target_deg,velocity_est_m_s,velocity_target_m_s\n";
-const char *captureReason = "none";
-bool captureDumpActive = false;
-size_t captureDumpIndex = 0;
-uint8_t captureDumpStage = 0;
-uint32_t captureDumpCrc = 0xffffffff;
-uint32_t captureDumpSession = 0;
 uint32_t commandSession = 0;
 uint32_t armedSession = 0; // USB arm has no wireless lease.
 uint32_t controlMaxUs = 0;
@@ -97,7 +81,7 @@ int driveSign = 1;
 bool calibrated = false;
 bool imuHealthy = false;
 bool armed = false;
-bool loggingEnabled = false; // Optional slow live diagnostics; RAM capture is separate.
+bool loggingEnabled = false; // The laptop subscribes with log 1 for 10 Hz telemetry.
 const char *stateReason = "boot";
 uint32_t lastSampleUs = 0;
 uint32_t lastPollUs = 0;
@@ -208,20 +192,6 @@ void message(const char *format, ...)
     if (!tuningTransport.broadcast(line)) droppedLogs++;
 }
 
-void recordCapture(bool terminal = false)
-{
-    uint32_t flags = 0;
-    if (armed) flags |= balance::CAPTURE_ARMED;
-    if (pid.saturated) flags |= balance::CAPTURE_SPEED_LIMITED;
-    if (pid.accelerationLimited) flags |= balance::CAPTURE_ACCEL_LIMITED;
-    if (fallProtection.latched) flags |= balance::CAPTURE_FALL_LATCHED;
-    if (terminal) flags |= balance::CAPTURE_TERMINAL;
-    ramCapture->push({micros(), sampleDtUs, attitude.tiltDeg, attitude.tiltRateDps,
-                     pid.effectiveTargetDeg, pid.pTerm, pid.iTerm, pid.dTerm,
-                     pid.rawAccelerationStepsS2, pid.appliedAccelerationStepsS2,
-                     commandedStepsS, flags, pid.targetDeg, velocity.estimatedMps, velocity.targetMps});
-}
-
 void disarm(const char *reason)
 {
     bool wasArmed = armed;
@@ -237,14 +207,6 @@ void disarm(const char *reason)
     GPIO.out_w1tc = STEP_MASK;
     portEXIT_CRITICAL(&motorMux);
     if (MOTOR_ENABLE_PIN >= 0) digitalWrite(MOTOR_ENABLE_PIN, HIGH);
-    // Preserve the last PID terms and requested speed before disarm resets them.
-    // The terminal row is marked disarmed; its command is the pre-stop request.
-    if (wasArmed && ramCapture->enabled && !ramCapture->frozen)
-    {
-        recordCapture(true);
-        ramCapture->frozen = true;
-        captureReason = reason;
-    }
     commandMotors(0);
     pid.reset();
     resetVelocity();
@@ -252,56 +214,6 @@ void disarm(const char *reason)
     if (changed) message("# DISARMED: %s\n", reason);
     if (changed && startupArming.pending())
         message("# Stand upright and hold still 0.5 s to rearm automatically. 'stop' cancels.\n");
-}
-
-void beginCaptureDump()
-{
-    disarm("capture_dump");
-    loggingEnabled = false;
-    if (!ramCapture->frozen) captureReason = "capture_dump";
-    ramCapture->frozen = true;
-    captureDumpIndex = 0;
-    captureDumpStage = 0;
-    captureDumpCrc = 0xffffffff;
-    captureDumpSession = commandSession;
-    captureDumpActive = true;
-}
-
-void sendCaptureDump()
-{
-    if (!captureDumpActive) return;
-    char line[512];
-    if (captureDumpStage == 0)
-        snprintf(line, sizeof(line), "# CAPTURE_BEGIN version=2 count=%lu overwritten=%lu reason=%s\n",
-                 static_cast<unsigned long>(ramCapture->count),
-                 static_cast<unsigned long>(ramCapture->overwritten), captureReason);
-    else if (captureDumpStage == 1)
-        snprintf(line, sizeof(line), "%s", CAPTURE_HEADER);
-    else if (captureDumpIndex < ramCapture->count)
-    {
-        const balance::CaptureSample &sample = ramCapture->at(captureDumpIndex);
-        snprintf(line, sizeof(line), "%lu,%lu,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%ld,%lu,%.5f,%.5f,%.5f\n",
-                 static_cast<unsigned long>(sample.timeUs), static_cast<unsigned long>(sample.dtUs),
-                 sample.tiltDeg, sample.rateDps, sample.targetDeg,
-                 sample.pTerm, sample.iTerm, sample.dTerm,
-                 sample.rawAccelerationStepsS2, sample.appliedAccelerationStepsS2,
-                 static_cast<long>(sample.commandStepsS), static_cast<unsigned long>(sample.flags),
-                 sample.baseTargetDeg, sample.velocityMps, sample.targetVelocityMps);
-    }
-    else
-        snprintf(line, sizeof(line), "# CAPTURE_END count=%lu crc32=%08lx\n",
-                 static_cast<unsigned long>(captureDumpIndex),
-                 static_cast<unsigned long>(~captureDumpCrc));
-    size_t length = strlen(line);
-    // Queue backpressure pauses capture production without waiting on IO.
-    if (!tuningTransport.send(line, captureDumpSession)) return;
-    if (captureDumpStage < 2) captureDumpStage++;
-    else if (captureDumpIndex < ramCapture->count)
-    {
-        captureDumpCrc = balance::captureCrc32(captureDumpCrc, line, length);
-        captureDumpIndex++;
-    }
-    else captureDumpActive = false;
 }
 
 bool readRegisters(uint8_t address, uint8_t firstRegister, uint8_t *data, size_t count)
@@ -514,10 +426,6 @@ void printStatus()
             static_cast<unsigned long>(controlMaxIntervalUs), static_cast<unsigned long>(controlOverruns),
             static_cast<unsigned long>(missedPeriods), tuningTransport.radioState(),
             static_cast<unsigned long>(tuningTransport.lease.current()), static_cast<unsigned long>(armedSession));
-    message("# capture_enabled=%d capture_frozen=%d capture_count=%lu capture_capacity=%lu capture_overwritten=%lu capture_reason=%s\n",
-            ramCapture->enabled, ramCapture->frozen, static_cast<unsigned long>(ramCapture->count),
-            static_cast<unsigned long>(ramCapture->getCapacity()),
-            static_cast<unsigned long>(ramCapture->overwritten), captureReason);
     message("# state=%s calibrated=%d kp=%.3f ki=%.3f kd=%.3f target=%.2f limit=%d accel=%.0f sign=%d tau=%.3f rate_hz=%.1f\n",
             armed ? "armed" : stateReason, calibrated, pid.kp, pid.ki, pid.kd, pid.targetDeg,
             userRateLimitStepsS, pid.maxAccelerationStepsS2, driveSign, attitude.fusionTauS,
@@ -531,7 +439,7 @@ void printStatus()
 
 void printHelp()
 {
-    message("# Commands (newline): arm | stop | zero | calibrate | status | header | help | log 0/1 | capture 0/1 | capture clear | dump\n");
+    message("# Commands (newline): arm | stop | zero | calibrate | status | header | help | log 0/1\n");
     message("# Startup: calibrate lying still; target 0; auto-arm/rearm after upright/still 0.5 s. 'stop' cancels.\n");
     message("# Velocity: velocity 0/1 (disarmed) | vtarget 0 (m/s) | vkp 4.5 | vki 0 | vmax 5 (deg) | vslew 2 (deg/s)\n");
     message("# Extra: timing reset | bluetooth 0/1 (USB, disarmed)\n");
@@ -543,11 +451,6 @@ void printHelp()
 void startBalancing(uint32_t session, bool automatic)
 {
     startupArming.cancel();
-    if (ramCapture->enabled)
-    {
-        ramCapture->clear();
-        captureReason = "none";
-    }
     pid.reset();
     resetVelocity();
     portENTER_CRITICAL(&motorMux);
@@ -589,27 +492,9 @@ void handleCommand(char *line)
         }
         return;
     }
-    if (captureDumpActive)
-    {
-        if (strcmp(command, "stop") == 0 && !argument) disarm("user_stop");
-        else message("# ERROR: capture download in progress; wait for CAPTURE_END\n");
-        return;
-    }
-    if (strcmp(command, "capture") == 0 && argument && strcmp(argument, "clear") == 0)
-    {
-        if (armed) message("# ERROR: send 'stop' before clearing capture\n");
-        else
-        {
-            ramCapture->clear();
-            captureReason = "none";
-            printStatus();
-        }
-        return;
-    }
     if (!argument)
     {
-        if (strcmp(command, "dump") == 0) beginCaptureDump();
-        else if (strcmp(command, "stop") == 0) disarm("user_stop");
+        if (strcmp(command, "stop") == 0) disarm("user_stop");
         else if (strcmp(command, "status") == 0) printStatus();
         else if (strcmp(command, "help") == 0) printHelp();
         else if (strcmp(command, "header") == 0) message("%s", TELEMETRY_HEADER);
@@ -728,16 +613,6 @@ void handleCommand(char *line)
         if (armed) { message("# ERROR: send 'stop' before changing sign\n"); return; }
         driveSign = static_cast<int>(value);
     }
-    else if (strcmp(command, "capture") == 0 && (value == 0 || value == 1))
-    {
-        if (armed && ramCapture->enabled != (value == 1))
-        {
-            message("# ERROR: send 'stop' before changing capture\n");
-            return;
-        }
-        // Repeated subscription after startup must not erase a frozen attempt.
-        ramCapture->enabled = value == 1;
-    }
     else if (strcmp(command, "bluetooth") == 0 && (value == 0 || value == 1))
     {
         if (armed || commandSession) { message("# ERROR: bluetooth changes require USB and disarmed motors\n"); return; }
@@ -842,7 +717,6 @@ void updateControl()
         if (!isfinite(output)) disarm("invalid_pid");
         else commandMotors(static_cast<int>(lroundf(output)) * driveSign);
     }
-    recordCapture();
 }
 
 void logTelemetry()
@@ -906,17 +780,16 @@ void setupRobot()
         message("# FATAL: MPU9250/AK8963 setup failed; check power, SDA D21, SCL D23, address 0x68\n");
         while (true) delay(1000);
     }
-    ramCapture->enabled = true;
     calibrateGyro();
     printHelp();
     printStatus();
-    message("# RAM capture is enabled. Live measurements are off; the PC recorder downloads capture on quit.\n");
+    message("# Live telemetry: send log 1 for 10 Hz CSV; log 0 to disable.\n");
 }
 
 void controlTask(void *)
 {
     // Initialize Wire and the motor timer on the control core too. No other task
-    // accesses sensors, PID, capture data, arming state or motor configuration.
+    // accesses sensors, PID, arming state or motor configuration.
     setupRobot();
     TickType_t wake = xTaskGetTickCount();
     lastPollUs = micros();
@@ -932,9 +805,6 @@ void controlTask(void *)
         if (tuningTransport.takeStop()) disarm("user_stop");
         if (armed && armedSession && !tuningTransport.lease.fresh(armedSession, millis()))
             disarm("wireless_lost");
-        if (captureDumpActive && captureDumpSession
-            && !tuningTransport.lease.fresh(captureDumpSession, millis()))
-            captureDumpActive = false; // Frozen data retained for a new explicit dump.
         uint32_t session = tuningTransport.lease.current();
         bool wasPending = startupArming.pending();
         startupArming.observeLink(session, tuningTransport.lease.fresh(session, millis()));
@@ -946,15 +816,14 @@ void controlTask(void *)
         // A stop can arrive while a disarmed calibration command is running.
         if (tuningTransport.takeStop()) disarm("user_stop");
         uint32_t autoSession = startupArming.owner();
-        bool autoSafe = calibrated && imuHealthy && !armed && !captureDumpActive
+        bool autoSafe = calibrated && imuHealthy && !armed
                         && micros() - lastSampleUs <= SENSOR_TIMEOUT_US
                         && (autoSession == 0 || tuningTransport.lease.fresh(autoSession, millis()))
                         && fallProtection.uprightForArming(attitude.gravity, accelerationG, UPRIGHT_Z_SIGN, pid.targetDeg, ARM_ANGLE_DEG)
                         && attitude.gyroDps.norm() <= 10;
         if (startupArming.consumeIfReady(autoSafe, uprightSinceUs, micros(), UPRIGHT_HOLD_US))
             startBalancing(autoSession, true);
-        if (captureDumpActive) sendCaptureDump();
-        else logTelemetry();
+        logTelemetry();
         // Calibration intentionally takes seconds, but only while disarmed.
         // Resynchronise after it rather than running catch-up control cycles.
         if (micros() - beforeCommandsUs > 100000 || wasCalibrated != calibrated)
@@ -988,39 +857,16 @@ void setup()
         pinMode(MOTOR_ENABLE_PIN, OUTPUT);
         digitalWrite(MOTOR_ENABLE_PIN, HIGH);
     }
-    // Start the complete Bluetooth stack before making the large optional
-    // capture allocation. Some Bluedroid startup paths dereference failed
-    // allocations instead of returning a clean out-of-memory error.
     if (!tuningTransport.begin())
     {
         Serial.println("# FATAL: cannot start transport; motors not started");
         while (true) delay(1000);
     }
-    constexpr uint32_t heapCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-    size_t capacity = balance::captureCapacityForHeap(
-        heap_caps_get_free_size(heapCaps), heap_caps_get_largest_free_block(heapCaps),
-        CAPTURE_HEAP_RESERVE_BYTES, MAX_CAPTURE_CAPACITY);
-    // A fragmented heap may reject an allocation near its largest block size.
-    // Fall back to a smaller ring rather than consuming the radio's reserve.
-    while (capacity >= 100 && !captureStorage)
+    if (xTaskCreatePinnedToCore(controlTask, "balance", 8192, nullptr, 4, nullptr, 1) != pdPASS)
     {
-        captureStorage = static_cast<balance::CaptureSample *>(
-            heap_caps_calloc(capacity, sizeof(balance::CaptureSample), heapCaps));
-        if (!captureStorage) capacity /= 2;
-    }
-    if (captureStorage) ramCapture = new (std::nothrow) balance::CaptureRing(captureStorage, capacity);
-    if (!ramCapture
-        || xTaskCreatePinnedToCore(controlTask, "balance", 8192, nullptr, 4, nullptr, 1) != pdPASS)
-    {
-        tuningTransport.send("# FATAL: insufficient internal RAM for capture/control; motors not started\n", 0);
+        tuningTransport.send("# FATAL: cannot start control task; motors not started\n", 0);
         while (true) delay(1000);
     }
-    char announcement[160];
-    snprintf(announcement, sizeof(announcement),
-             "# RAM capture: %lu samples (~%.2f seconds); heap reserve %lu bytes\n",
-             static_cast<unsigned long>(capacity), capacity / 200.0,
-             static_cast<unsigned long>(CAPTURE_HEAP_RESERVE_BYTES));
-    tuningTransport.send(announcement, 0);
 }
 
 void loop()

@@ -1,5 +1,8 @@
 # Lying-down calibration and automatic upright start — 5 November 2026
 
+> Updated 6 November 2026: RAM capture and `capture`/`dump` commands have been removed. The monitor now saves 10 Hz live telemetry directly on the laptop; use `robot_monitor.py --plot` for live graphs. See [the current workflow](15-live-telemetry.md). Capture/download details below describe the earlier implementation. Balance control remains at 200 Hz.
+
+
 ## Startup workflow
 
 1. Lay the robot on its front or back on a flat, stable surface before powering it on or resetting it. Keep it completely still while the firmware takes 400 gyro samples (approximately three seconds after sensor startup). Motors stay disarmed.

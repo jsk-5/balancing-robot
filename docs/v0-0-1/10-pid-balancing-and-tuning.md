@@ -1,6 +1,6 @@
 # PID balancing and tuning — 3 November 2026
 
-Bluetooth tuning, dedicated control-task scheduling, link-loss stops and added timing diagnostics are described in [Bluetooth PID tuning](11-bluetooth-tuning.md). Startup now uses [lying-down calibration and a one-time automatic upright start at target 0°](12-lying-calibration-auto-arm.md). The USB commands remain available. [Estimated velocity control](13-estimated-velocity-control.md) now adds a default 0 m/s target and extends the capture format to version 2; the PC tools also accept old recordings.
+Bluetooth tuning, dedicated control-task scheduling, link-loss stops and added timing diagnostics are described in [Bluetooth PID tuning](11-bluetooth-tuning.md). Startup now uses [lying-down calibration and a one-time automatic upright start at target 0°](12-lying-calibration-auto-arm.md). The USB commands remain available. [Estimated velocity control](13-estimated-velocity-control.md) adds a default 0 m/s target. Measurements stream at 10 Hz directly to the laptop; see [live telemetry](15-live-telemetry.md).
 
 ## Wiring and implementation
 
@@ -37,7 +37,7 @@ Run `make setup` once with uv installed to create `.venv` and install the record
 .venv/bin/python scripts/robot_monitor.py
 ```
 
-It auto-detects a single USB serial device and prints the absolute path of a new timestamped `outputs/logs/balance_robot_*.log` file. Firmware events and transmitted tuning commands are saved immediately; high-rate measurements are retained in ESP32 RAM and downloaded on exit. Only events and replies are displayed, so measurements do not scroll through the terminal. Log files are flushed as they are received and existing files are never overwritten. Generated logs remain outside Git via the existing `outputs/` ignore rule.
+It auto-detects a single USB serial device and prints the absolute path of a new timestamped `outputs/logs/balance_robot_*.log` file. Firmware events, transmitted tuning commands and 10 Hz measurements are saved immediately on the laptop. Add `--plot` for live graphs. Only events and replies are displayed, so measurements do not scroll through the terminal. Log files are flushed as they are received and existing files are never overwritten. Generated logs remain outside Git via the existing `outputs/` ignore rule.
 
 The script uses pyserial, installed in `.venv` by `make setup`. List devices or choose an explicit port when necessary:
 
@@ -46,15 +46,15 @@ The script uses pyserial, installed in `.venv` by `make setup`. List devices or 
 .venv/bin/python scripts/robot_monitor.py --port /dev/ttyUSB0
 ```
 
-Optional `--output outputs/logs/my-session.log` chooses a new file; `--duration 60 --no-input` records for 60 seconds without interactive input. Only the latest approximately 10 seconds of measurements are retained, even for a longer session. On exit the capture travels over USB serial and the PC script writes a matching `.capture.csv` beside the event log. USB opening may reset some boards, so keep the robot lying still when connecting for calibration. The recorder subscribes again when firmware startup completes and never automatically arms the robot.
+Optional `--output outputs/logs/my-session.log` chooses a new file; `--duration 60 --no-input` records for 60 seconds without interactive input. The laptop log retains the received measurements for the whole session; no RAM capture or download is used. USB opening may reset some boards, so keep the robot lying still when connecting for calibration. The recorder subscribes again when firmware startup completes and never automatically arms the robot.
 
-Type tuning commands and press Enter inside the recorder. `quit`, `exit` or Ctrl+C requests `stop`, `log 0` and `dump`, then waits for the entire RAM capture and verifies its row count and CRC32 checksum before closing the port. Duration expiry and input EOF use the same shutdown path. A full text download takes tens of seconds at 115200 baud; leave the recorder connected until verification finishes. Interrupted or corrupt downloads are reported as incomplete, and existing capture files are never overwritten. If communication is lost, a motor stop cannot be confirmed; the robot's existing sensor, fall and control-loop watchdog protections still operate. End of piped keyboard input also closes the session; use `--no-input` for unattended recording.
+Type tuning commands and press Enter inside the monitor. `quit`, `exit` or Ctrl+C requests `stop` and `log 0`, briefly reads replies and closes the port. Duration expiry and input EOF use the same shutdown path. If communication is lost, a motor stop cannot be confirmed; the robot's existing sensor, fall, control-loop and Bluetooth lease protections still operate. Use `--no-input` for unattended recording.
 
 For a plain quiet serial monitor, `pio device monitor -b 115200 --echo --filter send_on_enter` remains available. Measurements are disabled by default. Closing that ordinary monitor alone does not stop the robot, so send `stop` first.
 
 On boot, lay the robot on its front or back and keep it completely still for approximately three seconds. Motors remain disarmed while 400 samples estimate all three gyro biases. Excess gyro mean/variation, acceleration-magnitude variation, or implausible gravity rejects calibration; the former upright-pose requirement is removed. Rejection thresholds remain: gyro mean magnitude above 5°/s, variation above 0.5°/s on any gyro axis, acceleration-magnitude variation above 0.02 g, or mean magnitude outside 0.85–1.15 g. Retry `calibrate` while disarmed and stationary. Calibration is not persisted across reboot.
 
-A successful calibration sets target **0°** and authorizes one automatic start after raw and fused gravity remain within 5° of the configured upright direction, acceleration is 0.85–1.15 g, and gyro magnitude is at most 10°/s for 0.5 seconds continuously. Upright Z sign is configured as +1 from previous successful logs, rather than inferred from the lying pose. `stop`, `dump`, faults, Bluetooth-owner loss, or an explicit target/zero override cancel pending automatic starting. Falls from active balancing authorize another automatic start once the robot is returned upright and still for 0.5 seconds at the current target. Explicit stop/download, faults and Bluetooth-owner loss keep it stopped until manual `arm` or fresh calibration. `zero` remains available as an explicit target override with manual arming. `stop` immediately gates pulses, forces STEP low and resets PID state. Falls beyond 35° from the target or 45° total tilt from the upright Z direction disarm the controller. A separate unfiltered check trips at 60° total tilt when acceleration magnitude is 0.75–1.25 g, catching an obvious fall without waiting for filter convergence. IMU range/freefall faults, I2C failures, sensor timeouts and timing gaps also disarm it. A fall latches off while the robot is down; returning it upright and still for 0.5 seconds automatically clears the latch and rearms after all arming checks pass. `stop` cancels this automatic recovery. A normal fall retains the gyro calibration, target and tuning gains. To recover from a fall, return the robot to its existing balance pose and hold upright/still for at least 0.5 s; no command is needed. If `stop` or a fault canceled recovery, send `arm` explicitly after resolving it. There is no need to send `calibrate` or `zero` after each ordinary fall. Rejected arming reports the specific blocker: missing calibration, stale/unhealthy data, raw/fused pose or acceleration outside the upright window, movement, or an incomplete stillness interval. Only the missing-calibration message asks for `calibrate`; other rejections retain the gyro biases. A reboot or an invalid-attitude fault can genuinely require calibration again.
+A successful calibration sets target **0°** and authorizes one automatic start after raw and fused gravity remain within 5° of the configured upright direction, acceleration is 0.85–1.15 g, and gyro magnitude is at most 10°/s for 0.5 seconds continuously. Upright Z sign is configured as +1 from previous successful logs, rather than inferred from the lying pose. `stop`, faults, Bluetooth-owner loss, or an explicit target/zero override cancel pending automatic starting. Falls from active balancing authorize another automatic start once the robot is returned upright and still for 0.5 seconds at the current target. Explicit stop, faults and Bluetooth-owner loss keep it stopped until manual `arm` or fresh calibration. `zero` remains available as an explicit target override with manual arming. `stop` immediately gates pulses, forces STEP low and resets PID state. Falls beyond 35° from the target or 45° total tilt from the upright Z direction disarm the controller. A separate unfiltered check trips at 60° total tilt when acceleration magnitude is 0.75–1.25 g, catching an obvious fall without waiting for filter convergence. IMU range/freefall faults, I2C failures, sensor timeouts and timing gaps also disarm it. A fall latches off while the robot is down; returning it upright and still for 0.5 seconds automatically clears the latch and rearms after all arming checks pass. `stop` cancels this automatic recovery. A normal fall retains the gyro calibration, target and tuning gains. To recover from a fall, return the robot to its existing balance pose and hold upright/still for at least 0.5 s; no command is needed. If `stop` or a fault canceled recovery, send `arm` explicitly after resolving it. There is no need to send `calibrate` or `zero` after each ordinary fall. Rejected arming reports the specific blocker: missing calibration, stale/unhealthy data, raw/fused pose or acceleration outside the upright window, movement, or an incomplete stillness interval. Only the missing-calibration message asks for `calibrate`; other rejections retain the gyro biases. A reboot or an invalid-attitude fault can genuinely require calibration again.
 
 ## Wheel speed, optional rate limit and driver shutdown
 
@@ -108,10 +108,7 @@ Commands and values are separated by a space and terminated by Enter. Values mus
 | `sign 1` | Overall drive sign, `1` or `-1`; disarmed only |
 | `tau 0.5` | Gravity/accelerometer fusion time constant, 0.05–5 s |
 | `rate_hz 30` | Gyro software low-pass cutoff, 5–80 Hz |
-| `log 0`, `log 1` | Disable or enable 10 Hz CSV streaming (off at boot); enabling also emits the column header. The recorder leaves this off by default |
-| `capture 0`, `capture 1` | Disable or enable RAM sampling; disarmed only. Re-enabling preserves an existing frozen capture |
-| `capture clear` | Discard retained samples and unfreeze; disarmed only |
-| `dump` | Stop motors, freeze and download the retained capture. The recorder saves and verifies it; each download gets a new CSV file |
+| `log 0`, `log 1` | Disable or enable 10 Hz CSV streaming (off at boot); enabling also emits the column header. The monitor enables this on connection |
 
 ## Tuning and telemetry
 
@@ -121,24 +118,7 @@ Commands and values are separated by a space and terminated by Enter. Values mus
 4. Once P/D works, add Ki gradually only if a persistent angle error remains. Adjust `target` for the actual center-of-mass balance angle rather than relying on a large integral term. Large I can cause slow hunting or runaway travel.
 5. Watch `saturated` and `accel_limited`. Frequent saturation indicates insufficient speed headroom, excessive gains, or a lean the robot cannot recover from. A continuously active acceleration limit means the acceleration requested by the PID cannot be applied. Do not simply raise both limits without checking motor torque and skipped steps.
 
-The recorder enables RAM capture and disables live measurement streaming. The ring stores up to 2,000 fixed 60-byte records (120,000 bytes, including velocity fields), one after each valid control update at nominal 200 Hz. Bluetooth now starts before capture memory is allocated; the actual capacity is chosen from available internal RAM with a heap reserve and is shown at startup and in `status`. The retained duration may therefore be shorter than 10 seconds. A successful `arm` clears the previous attempt. When the robot disarms from an armed state, the firmware immediately cuts STEP output, appends a terminal record before resetting the PID, and freezes the capture. Subsequent disarmed updates, calibration, tuning and download do not overwrite that frozen attempt. A new successful `arm` replaces it; download first to keep multiple attempts. `capture clear` starts a new disarmed recording without arming.
-
-On quit, motors stop first. Firmware sends the frozen capture in chronological order, waiting for transmit-buffer space rather than dropping rows; sensor polling continues while downloads run, and arming/settings changes are rejected until the transfer completes. The PC checks the declared sample count and CRC32 over the exact CSV sample lines before reporting success. The session `.log` includes commands, events and downloaded data; a matching `.capture.csv` contains the capture header, rows and `# CAPTURE_BEGIN`/`# CAPTURE_END` metadata. Ignore `#` lines when loading it as CSV. Repeated manual downloads use numbered CSV names. The buffer remains frozen after download so it can be retried. Reset/power loss erases it.
-
-| RAM capture field | Meaning |
-|---|---|
-| `capture_us` | ESP32 microsecond timestamp at capture; wraps modulo 2³² (about 71.6 minutes), so unwrap across rollover when plotting |
-| `dt_us` | Actual interval between successful sensor reads; inspect every row for timing gaps |
-| `tilt_deg,rate_dps,target_deg` | Fused tilt, filtered angular rate and effective target, including velocity correction; error is tilt minus target |
-| `base_target_deg,velocity_est_m_s,velocity_target_m_s` | Version 2: neutral angle, filtered pulse-based speed estimate and velocity target |
-| `P,I,D` | Individual controller acceleration terms in pulses/s² |
-| `raw_accel_steps_s2,applied_accel_steps_s2` | Requested sum and actual controller acceleration after speed/acceleration limiting, before drive-sign mapping |
-| `cmd_steps_s` | Requested motor pulse rate after drive-sign mapping; not encoder feedback |
-| `flags` | Bit mask: 1 armed, 2 speed limited, 4 acceleration limited, 8 fall latched, 16 terminal record |
-
-The terminal row has the armed flag cleared and retains the **pre-stop requested** speed/PID terms; physical STEP outputs have already been cut. For a sensor fault it can contain the last valid sensor values, not a fresh reading; the begin marker's `reason` identifies why capture froze. `overwritten` counts old samples replaced before freezing and is normal for runs longer than the buffer. Gains and filter settings are recorded in status/event replies rather than repeated in every RAM row. No accelerometer, individual gyro axes, magnetometer or temperature fields are stored in the compact capture.
-
-For broader sensor diagnostics, `log 1` retains the original 10 Hz live CSV stream with the fields below. Comment/event lines begin with `#`; PC metadata and commands use `# PC` with UTC timestamps. Robot `ms` restarts on reboot. Optional live messages may be skipped if the transmit buffer is full (`dropped_logs`); RAM download rows are never intentionally skipped. Send `status` to inspect settings and capture state. A plain serial monitor can use `capture 1` and `dump`, but only the PC recorder verifies and creates the separate CSV automatically.
+The monitor enables 10 Hz CSV telemetry with `log 1`, saves received samples immediately on the laptop, and optionally opens live graphs with `--plot`. There is no RAM capture, terminal sample or download protocol. Events begin with `#`; laptop metadata and commands use `# PC` with UTC timestamps. Robot `ms` restarts on reboot. Telemetry can be dropped under congestion (`dropped_logs`), and short transients between 100 ms samples may be missed. `status` reports settings and timing diagnostics.
 
 | Fields | Meaning |
 |---|---|
@@ -155,24 +135,9 @@ For broader sensor diagnostics, `log 1` retains the original 10 Hz live CSV stre
 | `kp,ki,kd` | Gains used for the current tuning session |
 | `cmd_m_s,fall_latched` | Theoretical signed wheel-surface speed from the pulse command, and fall latch (0/1); this is not measured ground speed |
 
-## Plotting a capture
+## Plotting telemetry
 
-Create or update the project Python environment with uv:
-
-```sh
-make setup
-```
-
-The environment includes PySide6 Essentials for Matplotlib Qt windows. On Linux, the plotter defaults to Qt's generic theme and Fusion style to avoid GTK/GNOME settings-schema crashes; explicit Qt theme/style environment settings take precedence. Plot the newest downloaded `.capture.csv` with Matplotlib, or choose a file explicitly:
-
-```sh
-.venv/bin/python scripts/plot_capture.py
-.venv/bin/python scripts/plot_capture.py outputs/logs/my-session.capture.csv
-.venv/bin/python scripts/plot_capture.py --last 3
-.venv/bin/python scripts/plot_capture.py --no-show --output outputs/plots/pid.png
-```
-
-The shared-time panels show tilt/target, angular rate, P/I/D terms, requested/applied acceleration, requested motor pulse rate, sample timing and state flags. Red dotted lines mark terminal records; the final speed value is the pre-stop request, not continuing motor motion. Timestamp rollover is unwrapped automatically. Files with transfer metadata are checked for count and CRC32 integrity before plotting; incomplete or corrupt downloads are rejected. `--last` zooms into the end while retaining time relative to the first stored sample. If no GUI backend is available, the script automatically saves a PNG beside the CSV instead of calling `show()` on a non-interactive canvas. `--no-show` saves a PNG beside the CSV if `--output` is omitted; explicit output also supports formats such as PDF and SVG.
+Run `make setup`, then `.venv/bin/python scripts/robot_monitor.py --plot` for live graphs. For a saved session, use `.venv/bin/python scripts/plot_telemetry.py [session.log]`; add `--output outputs/plots/pid.png` to save without a window. See [the current telemetry workflow](15-live-telemetry.md). The old `plot_capture.py` is retained for archived captures only.
 
 ## Validation
 
@@ -185,17 +150,10 @@ g++ -std=c++17 -Wall -Wextra -Werror -Iinclude test/test_balance_control/test_ba
 /tmp/balance-controller-tests
 ```
 
-RAM capture tests cover chronological ordering through ring-buffer wrap, retention of terminal PID values, freezing, clearing and a standard CRC32 reference vector:
-
-```sh
-g++ -std=c++17 -Wall -Wextra -Werror -Iinclude test/test_ram_capture/test_ram_capture.cpp -o /tmp/ram-capture-tests
-/tmp/ram-capture-tests
-```
-
-The PC recorder also has host tests for partial serial lines, quiet measurements, command validation, avoiding file overwrite, complete/empty/repeated capture transfers, corruption and missing-row rejection, interrupted-download reporting, and a real pseudo-terminal session that verifies recording, command forwarding, restart subscription and stop-before-download on exit:
+The PC tools have host tests for partial lines, quiet measurements, command validation, avoiding file overwrite, USB/Bluetooth streaming through pseudo-terminals, restart subscription, heartbeat transmission, stop-on-exit, plot timestamp rollover/reboots, bounded scrolling history, and rendering a saved log:
 
 ```sh
 .venv/bin/python -m unittest discover -s test/test_robot_monitor -v
 ```
 
-Hardware validation is still required: stationary calibration and warm-up drift, tilt/rate sign, both motor directions, stable control timing with RAM capture enabled, freeze-on-fall retention and a complete 2,000-row hardware download, STEP timing on a logic analyzer, sensor disconnect stop, immediate fall stop without ramp-down, refusal to restart while fallen, manual rearming after recovery, optional speed-limit enforcement and rejection of rates above the pulse-generator ceiling, optional driver-disable wiring and PID tuning on the assembled robot. The illustrative plant test assumes ideal no-slip wheels and chosen physical dimensions; it does not model the assembled robot or prove its stability.
+Hardware validation is still required: stationary calibration and warm-up drift, tilt/rate sign, both motor directions, stable control timing while streaming, live graph updates and laptop log retention, STEP timing on a logic analyzer, sensor disconnect stop, immediate fall stop without ramp-down, refusal to restart while fallen, automatic upright recovery and explicit-stop cancellation, optional speed-limit enforcement and rejection of rates above the pulse-generator ceiling, optional driver-disable wiring and PID tuning on the assembled robot. The illustrative plant test assumes ideal no-slip wheels and chosen physical dimensions; it does not model the assembled robot or prove its stability.
