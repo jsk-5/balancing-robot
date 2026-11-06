@@ -223,6 +223,24 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual(len(telemetry.rows), 2)
         self.assertAlmostEqual(telemetry.rows[-1]["time_s"], 30.3)
 
+    def test_target_components_reach_graph(self):
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        telemetry = self.plotter.Telemetry()
+        telemetry.receive(TELEMETRY_HEADER.decode().rstrip("\n")
+                          + ",base_target_deg,velocity_offset_deg\n")
+        telemetry.receive(TELEMETRY_ROW.decode().rstrip("\n") + ",0.4,-0.4\n")
+        fig, axes, lines = self.plotter.make_plot()
+        try:
+            self.plotter.update_plot(telemetry, fig, axes, lines)
+            self.assertEqual(list(lines["base_target_deg"].get_ydata()), [0.4])
+            self.assertEqual(list(lines["velocity_offset_deg"].get_ydata()), [-0.4])
+            self.assertEqual(list(lines["target_deg"].get_ydata()), [0])
+        finally:
+            plt.close(fig)
+
     def test_saved_log_renders(self):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "session.log"

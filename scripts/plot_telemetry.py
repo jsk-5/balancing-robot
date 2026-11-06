@@ -10,12 +10,19 @@ import sys
 
 LOG_DIRECTORY = Path(__file__).resolve().parents[1] / "outputs" / "logs"
 PANELS = (
-    ("Tilt (°)", ("tilt_deg", "target_deg")),
+    ("Tilt / target (°)", ("tilt_deg", "target_deg", "base_target_deg", "velocity_offset_deg")),
     ("Rate (°/s)", ("rate_dps",)),
     ("PID (pulses/s²)", ("P", "I", "D")),
     ("Speed (m/s)", ("cmd_m_s", "velocity_est_m_s", "velocity_target_m_s")),
 )
 FIELDS = {field for _, fields in PANELS for field in fields}
+OPTIONAL_FIELDS = {"base_target_deg", "velocity_offset_deg"}
+ANGLE_STYLES = {
+    "tilt_deg": {"label": "Measured tilt", "color": "#176b9c"},
+    "target_deg": {"label": "Combined target", "color": "#e48a22", "linestyle": "--"},
+    "base_target_deg": {"label": "Base target", "color": "#888888", "linestyle": ":"},
+    "velocity_offset_deg": {"label": "Velocity correction", "color": "#298d61", "linestyle": "-."},
+}
 
 
 class Telemetry:
@@ -45,11 +52,15 @@ class Telemetry:
             row = dict(zip(self.columns, values))
             try:
                 stamp = int(row["ms"])
-                sample = {field: float(row[field]) for field in FIELDS}
+                sample = {field: float(row[field]) for field in FIELDS
+                          if field not in OPTIONAL_FIELDS or field in row}
             except (KeyError, ValueError):
                 continue
             if not 0 <= stamp < 2**32 or not all(math.isfinite(v) for v in sample.values()):
                 continue
+            # Older logs lack target components; leave those curves empty.
+            for field in OPTIONAL_FIELDS:
+                sample.setdefault(field, math.nan)
             if self.previous_ms is not None:
                 delta = (stamp - self.previous_ms) % 2**32
                 if delta >= 2**31:  # Reboot: begin a new graph instead of joining sessions.
@@ -75,7 +86,7 @@ def make_plot():
     lines = {}
     for axis, (label, fields) in zip(axes, PANELS):
         for field in fields:
-            lines[field], = axis.plot([], [], label=field)
+            lines[field], = axis.plot([], [], **ANGLE_STYLES.get(field, {"label": field}))
         axis.set_ylabel(label)
         axis.grid(alpha=0.25)
         axis.legend(loc="upper left", ncol=len(fields), fontsize=8)

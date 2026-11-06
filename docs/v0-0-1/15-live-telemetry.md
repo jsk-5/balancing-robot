@@ -33,6 +33,8 @@ The old `plot_capture.py` remains solely for archived `.capture.csv` files; new 
 
 ## Limits and validation
 
+The angle graph separates **Base target** (`target` setting), **Velocity correction** (the velocity controller's angle offset), and **Combined target** (the angle used by the balance controller), alongside **Measured tilt**. Combined target is base target plus velocity correction, bounded to ±34° of upright and within 34° of the base target, below the 35° fall cutoff. The velocity correction respects these bounds as well as the configured `vmax` and `vslew`. Older logs without the component columns still plot, with those curves left empty. Restart the graph process to pick up plotting changes; no firmware upload is needed when these columns are already logged.
+
 A 10 Hz stream shows broad movement and tuning trends; brief events between samples can be missed. There is no retained full-rate history or pre-stop terminal sample. Firmware drops optional telemetry instead of waiting for output; inspect `dropped_logs`, `missed` and timing diagnostics. Lost connections leave only the data already saved on the laptop. Bluetooth control retains the 1.5-second heartbeat timeout.
 
 Build with `pio run -e denky32`. Run `.venv/bin/python -m unittest discover -s test/test_robot_monitor -v` for USB/Bluetooth pseudo-terminal sessions, command forwarding, heartbeat/restart handling, shutdown, stream parsing and saved-plot rendering. Existing balance/velocity/protocol host tests remain applicable.

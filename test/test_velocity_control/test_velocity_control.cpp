@@ -9,6 +9,7 @@ constexpr WheelKinematics WHEELS{0.100f, 200, 8, 1};
 void testEstimationAndLimits()
 {
     VelocityController velocity;
+    velocity.maxLeanDeg = 5; // Exercise a configured bound independently of defaults.
     velocity.reset(UINT32_MAX - 5, UINT32_MAX - 2, UINT32_MAX - 20000);
     assert(!velocity.update(4, UINT32_MAX - 2, 9999, 1, WHEELS, 0, false));
     assert(velocity.update(4, UINT32_MAX - 2, 29999, 1, WHEELS, 0, false));
@@ -27,9 +28,28 @@ void testEstimationAndLimits()
     }
     assert(velocity.limited);
     assert(fabsf(velocity.offsetDeg + 5) < 0.00001f);
-    velocity.reset(0, 0, 0);
-    velocity.update(0, 1000, 50000, 1, WHEELS, 10, false);
-    assert(velocity.offsetDeg == 0); // No room beyond absolute +10 degree limit.
+    velocity.maxLeanDeg = 100;
+    velocity.slewDegS = 2000;
+    velocity.kp = 1000;
+    PidController pid;
+    for (float base : {-10.0f, 0.8f, 10.0f})
+    {
+        pid.targetDeg = base;
+        for (float direction : {-1.0f, 1.0f})
+        {
+            velocity.reset(0, 0, 0);
+            velocity.targetMps = direction * 0.3f;
+            velocity.update(0, 0, 50000, 1, WHEELS, base, false);
+            assert(velocity.limited);
+            pid.update(0, 0, 0.005f, velocity.offsetDeg);
+            float expected = direction > 0 ? fminf(34, base + 34) : fmaxf(-34, base - 34);
+            assert(fabsf(pid.effectiveTargetDeg - expected) < 0.00001f);
+            assert(fabsf(pid.effectiveTargetDeg - base) < FALL_ANGLE_DEG);
+            // Inner clamp protects callers independently of the outer loop.
+            pid.update(0, 0, 0.005f, direction * 100);
+            assert(fabsf(pid.effectiveTargetDeg - expected) < 0.00001f);
+        }
+    }
     velocity.enabled = false;
     velocity.update(0, 2000, 100000, 1, WHEELS, 0, false);
     assert(velocity.offsetDeg == 0 && velocity.iTerm == 0);
@@ -57,6 +77,7 @@ void testIntegralProtection()
 void testBrakingInIdealPlant(bool enabled, float initialMps, float integralGain)
 {
     PidController pid;
+    pid.targetDeg = 0; // Ideal plant has its centre of mass directly above the axle.
     pid.ki = integralGain;
     VelocityController velocity;
     velocity.enabled = enabled;

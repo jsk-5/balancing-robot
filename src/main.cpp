@@ -51,7 +51,7 @@ const uint32_t LOG_INTERVAL_MS = 100;
 const uint32_t STEP_WATCHDOG_TICKS = STEP_TICK_HZ / 20; // 50 ms, independent of loop().
 const uint32_t STEP_MASK = (1UL << STEP_1) | (1UL << STEP_2);
 const uint32_t DIR_MASK = (1UL << DIR_1) | (1UL << DIR_2);
-const float FALL_ANGLE_DEG = 35;
+const float FALL_ANGLE_DEG = balance::FALL_ANGLE_DEG;
 const float ARM_ANGLE_DEG = 5;
 const uint32_t UPRIGHT_HOLD_US = 500000;
 const char TELEMETRY_HEADER[] = "ms,state,tilt_deg,acc_tilt_deg,rate_dps,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,acc_norm_g,acc_trust,heading_deg,mag_uT,mag_ok,temp_C,target_deg,error_deg,P,I,D,raw_accel_steps_s2,applied_accel_steps_s2,cmd_steps_s,saturated,accel_limited,dt_us,missed,i2c_errors,dropped_logs,kp,ki,kd,cmd_m_s,fall_latched,velocity_est_m_s,velocity_target_m_s,base_target_deg,effective_target_deg,velocity_offset_deg,velocity_P,velocity_I,velocity_limited\n";
@@ -441,7 +441,7 @@ void printHelp()
 {
     message("# Commands (newline): arm | stop | zero | calibrate | status | header | help | log 0/1\n");
     message("# Startup: calibrate lying still; target 0; auto-arm/rearm after upright/still 0.5 s. 'stop' cancels.\n");
-    message("# Velocity: velocity 0/1 (disarmed) | vtarget 0 (m/s) | vkp 4.5 | vki 0 | vmax 5 (deg) | vslew 2 (deg/s)\n");
+    message("# Velocity: velocity 0/1 (disarmed) | vtarget 0 (m/s) | vkp 4.5 | vki 0 | vmax >=0 (deg, no upper limit) | vslew >=0.1 (deg/s, no upper limit)\n");
     message("# Extra: timing reset | bluetooth 0/1 (USB, disarmed)\n");
     message("# Settings: kp 50 | ki 0 | kd 12 | target 0 | limit 0..%d | accel 30000 | sign 1/-1 | tau 0.5 | rate_hz 30\n",
             MAX_STEP_RATE_STEPS_S);
@@ -594,8 +594,8 @@ void handleCommand(char *line)
     else if (strcmp(command, "vtarget") == 0 && fabsf(value) <= 0.3f) velocity.targetMps = value;
     else if (strcmp(command, "vkp") == 0 && value >= 0 && value <= 30) velocity.kp = value;
     else if (strcmp(command, "vki") == 0 && value >= 0 && value <= 10) { velocity.ki = value; velocity.iTerm = 0; }
-    else if (strcmp(command, "vmax") == 0 && value >= 0 && value <= 5) velocity.maxLeanDeg = value;
-    else if (strcmp(command, "vslew") == 0 && value >= 0.1f && value <= 10) velocity.slewDegS = value;
+    else if (strcmp(command, "vmax") == 0 && value >= 0) velocity.maxLeanDeg = value;
+    else if (strcmp(command, "vslew") == 0 && value >= 0.1f) velocity.slewDegS = value;
     else if (strcmp(command, "limit") == 0 && value >= 0 && value <= MAX_STEP_RATE_STEPS_S
              && floorf(value) == value)
     {

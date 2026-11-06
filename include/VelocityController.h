@@ -15,8 +15,8 @@ public:
     float targetMps = 0;
     float kp = 4.5; // deg / (m/s)
     float ki = 0; // deg / ((m/s) * s); start with proportional control.
-    float maxLeanDeg = 5;
-    float slewDegS = 2;
+    float maxLeanDeg = 10;
+    float slewDegS = 5;
     float estimatedMps = 0;
     float rawMps = 0;
     float offsetDeg = 0;
@@ -53,8 +53,10 @@ public:
             limited = false;
             return true;
         }
-        float low = fmaxf(-maxLeanDeg, -10 - baseTargetDeg);
-        float high = fminf(maxLeanDeg, 10 - baseTargetDeg);
+        float low = fmaxf(-maxLeanDeg, fmaxf(-MAX_CONTROL_TARGET_DEG,
+                                           -MAX_CONTROL_TARGET_DEG - baseTargetDeg));
+        float high = fminf(maxLeanDeg, fminf(MAX_CONTROL_TARGET_DEG,
+                                           MAX_CONTROL_TARGET_DEG - baseTargetDeg));
         // The angle PID controls acceleration. A negative target angle first
         // drives wheels forward to lean back, then brakes forward velocity.
         float error = targetMps - estimatedMps;
