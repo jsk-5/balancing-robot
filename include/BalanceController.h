@@ -7,6 +7,8 @@ namespace balance
 constexpr float PI_F = 3.14159265358979323846f;
 constexpr float DEG_TO_RAD_F = PI_F / 180.0f;
 constexpr float RAD_TO_DEG_F = 180.0f / PI_F;
+constexpr float FALL_ANGLE_DEG = 35;
+constexpr float MAX_CONTROL_TARGET_DEG = FALL_ANGLE_DEG - 1;
 
 inline float clamp(float value, float low, float high)
 {
@@ -68,7 +70,7 @@ class FallProtection
 {
 public:
     bool latched = false;
-    float fallAngleDeg = 35;
+    float fallAngleDeg = FALL_ANGLE_DEG;
     float sideAngleDeg = 45;
     float rawFallAngleDeg = 60;
 
@@ -216,7 +218,7 @@ public:
     float kp = 1400;
     float ki = 0;
     float kd = 70;
-    float targetDeg = 0; // User's neutral balance angle.
+    float targetDeg = 0.8; // User's neutral balance angle.
     float effectiveTargetDeg = 0;
     float maxRateStepsS = 10000;
     float maxAccelerationStepsS2 = 30000;
@@ -242,7 +244,10 @@ public:
         // Accelerate the wheels into the lean. A stepper velocity command is
         // integrated from acceleration; PD can then provide restoring force and
         // damping without relying on angle-integral gain for the restoring term.
-        effectiveTargetDeg = clamp(targetDeg + targetOffsetDeg, -10, 10);
+        // Stay below the fall angle relative to both upright and neutral trim.
+        effectiveTargetDeg = clamp(targetDeg + targetOffsetDeg,
+                                   fmaxf(-MAX_CONTROL_TARGET_DEG, targetDeg - MAX_CONTROL_TARGET_DEG),
+                                   fminf(MAX_CONTROL_TARGET_DEG, targetDeg + MAX_CONTROL_TARGET_DEG));
         errorDeg = tiltDeg - effectiveTargetDeg;
         pTerm = kp * errorDeg;
         dTerm = kd * tiltRateDps;
