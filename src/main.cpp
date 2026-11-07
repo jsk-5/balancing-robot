@@ -318,7 +318,7 @@ void updateMagnetometer(uint32_t nowUs)
     float mz = static_cast<int16_t>((static_cast<uint16_t>(data[5]) << 8) | data[4])
                * (4912.0f / 32760.0f) * magFactoryScale.z;
     float dt = lastMagCorrectionUs == 0 ? 0.01f
-               : balance::clamp((nowUs - lastMagCorrectionUs) * 0.000001f, 0.001f, 0.05f);
+               : std::clamp((nowUs - lastMagCorrectionUs) * 0.000001f, 0.001f, 0.05f);
     lastMagCorrectionUs = nowUs;
     magAccepted = attitude.updateMagneticHeading({my, mx, -mz}, dt);
     if (magAccepted) lastMagAcceptedUs = nowUs;
@@ -541,9 +541,9 @@ void handleCommand(char *line)
             {
                 float targetRad = pid.targetDeg * balance::DEG_TO_RAD_F;
                 Vector3 targetGravity{sinf(targetRad), 0, UPRIGHT_Z_SIGN * cosf(targetRad)};
-                float filteredErrorDeg = acosf(balance::clamp(attitude.gravity.normalized().dot(targetGravity), -1, 1))
+                float filteredErrorDeg = acosf(std::clamp(attitude.gravity.normalized().dot(targetGravity), -1.0f, 1.0f))
                                          * balance::RAD_TO_DEG_F;
-                float rawErrorDeg = acosf(balance::clamp(accelerationG.normalized().dot(targetGravity), -1, 1))
+                float rawErrorDeg = acosf(std::clamp(accelerationG.normalized().dot(targetGravity), -1.0f, 1.0f))
                                     * balance::RAD_TO_DEG_F;
                 message("# Cannot arm: outside upright window. Tilt %.2f deg, target %.2f; pose errors filtered/raw %.2f/%.2f deg (max %.1f), accel %.3f g (required 0.85..1.15). Calibration is retained.\n",
                         attitude.tiltDeg, pid.targetDeg, filteredErrorDeg, rawErrorDeg, ARM_ANGLE_DEG,

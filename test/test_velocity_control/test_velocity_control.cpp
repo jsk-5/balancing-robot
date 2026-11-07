@@ -80,6 +80,10 @@ void testBrakingInIdealPlant(bool enabled, float initialMps, float integralGain)
     pid.targetDeg = 0; // Ideal plant has its centre of mass directly above the axle.
     pid.ki = integralGain;
     VelocityController velocity;
+    // Fixed reference-plant tuning, independent of hardware tuning defaults.
+    velocity.kp = 4.5f;
+    velocity.maxLeanDeg = 5;
+    velocity.slewDegS = 2;
     velocity.enabled = enabled;
     velocity.reset(0, 0, 0);
     constexpr float DT = 0.005f;

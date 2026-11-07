@@ -61,9 +61,9 @@ public:
         // drives wheels forward to lean back, then brakes forward velocity.
         float error = targetMps - estimatedMps;
         pTerm = kp * error;
-        iTerm = ki == 0 ? 0 : clamp(iTerm, low, high);
+        iTerm = ki == 0 ? 0 : std::clamp(iTerm, low, high);
         float deltaI = ki * error * dt;
-        float candidateI = clamp(iTerm + deltaI, low, high);
+        float candidateI = std::clamp(iTerm + deltaI, low, high);
         float requested = pTerm + candidateI;
         float step = slewDegS * dt;
         bool pushesLimit = (deltaI > 0 && (requested > high || requested > offsetDeg + step))
@@ -71,9 +71,9 @@ public:
         bool unwinds = (iTerm > 0 && deltaI < 0) || (iTerm < 0 && deltaI > 0);
         if (!pushesLimit && (!innerLimited || unwinds)) iTerm = candidateI;
         requested = pTerm + iTerm;
-        float bounded = clamp(requested, low, high);
+        float bounded = std::clamp(requested, low, high);
         float previous = offsetDeg;
-        offsetDeg = clamp(clamp(bounded, previous - step, previous + step), low, high);
+        offsetDeg = std::clamp(std::clamp(bounded, previous - step, previous + step), low, high);
         limited = requested < low || requested > high || fabsf(offsetDeg - bounded) > 0.00001f;
         return true;
     }

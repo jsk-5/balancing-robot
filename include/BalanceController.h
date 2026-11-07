@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <math.h>
 
 namespace balance
@@ -9,11 +10,6 @@ constexpr float DEG_TO_RAD_F = PI_F / 180.0f;
 constexpr float RAD_TO_DEG_F = 180.0f / PI_F;
 constexpr float FALL_ANGLE_DEG = 35;
 constexpr float MAX_CONTROL_TARGET_DEG = FALL_ANGLE_DEG - 1;
-
-inline float clamp(float value, float low, float high)
-{
-    return fmaxf(low, fminf(high, value));
-}
 
 struct Vector3
 {
@@ -82,7 +78,7 @@ public:
             return true;
         }
         gravity = gravity.normalized();
-        float tiltDeg = asinf(clamp(gravity.x, -1, 1)) * RAD_TO_DEG_F;
+        float tiltDeg = asinf(std::clamp(gravity.x, -1.0f, 1.0f)) * RAD_TO_DEG_F;
         float accelerationNorm = accelerationG.norm();
         // A second, unfiltered path catches an obvious tip-over while the
         // complementary filter is still converging. Ignore impact/translation
@@ -139,7 +135,7 @@ public:
     {
         gravity = acceleration.normalized();
         gyroDps = {};
-        tiltDeg = asinf(clamp(gravity.x, -1, 1)) * RAD_TO_DEG_F;
+        tiltDeg = asinf(std::clamp(gravity.x, -1.0f, 1.0f)) * RAD_TO_DEG_F;
         tiltRateDps = 0;
         headingValid = false;
         magneticReferenceUt = 0;
@@ -160,10 +156,10 @@ public:
                       + axis * (axis.dot(gravity) * (1.0f - cosf(angle)));
         }
         accelNormG = acceleration.norm();
-        accelTrust = clamp(1.0f - fabsf(accelNormG - 1.0f) / 0.2f, 0, 1);
+        accelTrust = std::clamp(1.0f - fabsf(accelNormG - 1.0f) / 0.2f, 0.0f, 1.0f);
         float correction = (1.0f - expf(-dt / fusionTauS)) * accelTrust;
         gravity = (gravity * (1.0f - correction) + acceleration.normalized() * correction).normalized();
-        tiltDeg = asinf(clamp(gravity.x, -1, 1)) * RAD_TO_DEG_F;
+        tiltDeg = asinf(std::clamp(gravity.x, -1.0f, 1.0f)) * RAD_TO_DEG_F;
         accelTiltDeg = atan2f(acceleration.x, hypotf(acceleration.y, acceleration.z)) * RAD_TO_DEG_F;
         // Derivative of asin(gravity.x), including cross-axis rotation and either Z mounting.
         tiltRateDps = gravity.cross(gyroDps).x / fmaxf(0.1f, hypotf(gravity.y, gravity.z));
@@ -241,22 +237,30 @@ public:
 
     float update(float tiltDeg, float tiltRateDps, float dt, float targetOffsetDeg = 0)
     {
+        // Reject invalid inputs before clamping; the caller disarms on a
+        // non-finite result before converting it into a motor command.
+        if (!isfinite(tiltDeg) || !isfinite(tiltRateDps) || !isfinite(dt) || dt <= 0
+            || !isfinite(targetDeg) || !isfinite(targetOffsetDeg)
+            || !isfinite(iTerm) || !isfinite(outputStepsS))
+        {
+            return NAN;
+        }
         // Accelerate the wheels into the lean. A stepper velocity command is
         // integrated from acceleration; PD can then provide restoring force and
         // damping without relying on angle-integral gain for the restoring term.
         // Stay below the fall angle relative to both upright and neutral trim.
-        effectiveTargetDeg = clamp(targetDeg + targetOffsetDeg,
+        effectiveTargetDeg = std::clamp(targetDeg + targetOffsetDeg,
                                    fmaxf(-MAX_CONTROL_TARGET_DEG, targetDeg - MAX_CONTROL_TARGET_DEG),
                                    fminf(MAX_CONTROL_TARGET_DEG, targetDeg + MAX_CONTROL_TARGET_DEG));
         errorDeg = tiltDeg - effectiveTargetDeg;
         pTerm = kp * errorDeg;
         dTerm = kd * tiltRateDps;
-        iTerm = clamp(iTerm, -0.3f * maxAccelerationStepsS2, 0.3f * maxAccelerationStepsS2);
+        iTerm = std::clamp(iTerm, -0.3f * maxAccelerationStepsS2, 0.3f * maxAccelerationStepsS2);
         float deltaI = ki * errorDeg * dt;
-        float candidateI = clamp(iTerm + deltaI, -0.3f * maxAccelerationStepsS2,
+        float candidateI = std::clamp(iTerm + deltaI, -0.3f * maxAccelerationStepsS2,
                                  0.3f * maxAccelerationStepsS2);
         float candidateRaw = pTerm + candidateI + dTerm;
-        float candidateAcceleration = clamp(candidateRaw, -maxAccelerationStepsS2, maxAccelerationStepsS2);
+        float candidateAcceleration = std::clamp(candidateRaw, -maxAccelerationStepsS2, maxAccelerationStepsS2);
         float candidateRate = outputStepsS + candidateAcceleration * dt;
         bool pushesPositiveLimit = deltaI > 0 && (candidateRaw > maxAccelerationStepsS2
                                                    || candidateRate > maxRateStepsS);
@@ -273,11 +277,11 @@ public:
             iTerm = candidateI;
         }
         rawAccelerationStepsS2 = pTerm + iTerm + dTerm;
-        float acceleration = clamp(rawAccelerationStepsS2, -maxAccelerationStepsS2, maxAccelerationStepsS2);
+        float acceleration = std::clamp(rawAccelerationStepsS2, -maxAccelerationStepsS2, maxAccelerationStepsS2);
         accelerationLimited = fabsf(rawAccelerationStepsS2) > maxAccelerationStepsS2;
         float requestedRate = outputStepsS + acceleration * dt;
         float previousRate = outputStepsS;
-        outputStepsS = clamp(requestedRate, -maxRateStepsS, maxRateStepsS);
+        outputStepsS = std::clamp(requestedRate, -maxRateStepsS, maxRateStepsS);
         saturated = fabsf(requestedRate) > maxRateStepsS;
         appliedAccelerationStepsS2 = (outputStepsS - previousRate) / dt;
         return outputStepsS;

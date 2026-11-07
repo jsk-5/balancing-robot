@@ -92,6 +92,7 @@ void testMagneticRejectionAndHeadingIsolation()
 void testPidTermsAndNoTargetDerivativeKick()
 {
     PidController pid;
+    pid.targetDeg = 0; // Test arithmetic against an explicit zero reference.
     pid.kp = 100;
     pid.ki = 10;
     pid.kd = 4;
@@ -113,9 +114,43 @@ void testPidTermsAndNoTargetDerivativeKick()
     near(pid.iTerm, 0);
 }
 
+void testInvalidPidInputs()
+{
+    for (float invalid : {NAN, INFINITY, -INFINITY})
+    {
+        PidController pid;
+        assert(!isfinite(pid.update(invalid, 0, 0.005f)));
+        assert(!isfinite(pid.update(0, invalid, 0.005f)));
+        assert(!isfinite(pid.update(0, 0, invalid)));
+        assert(!isfinite(pid.update(0, 0, 0.005f, invalid)));
+        pid.targetDeg = invalid;
+        assert(!isfinite(pid.update(0, 0, 0.005f)));
+        assert(pid.outputStepsS == 0); // Invalid inputs never become a bounded speed.
+    }
+    PidController pid;
+    assert(!isfinite(pid.update(0, 0, 0)));
+    assert(!isfinite(pid.update(0, 0, -0.005f)));
+}
+
+void testInvalidFallInputs()
+{
+    for (float invalid : {NAN, INFINITY, -INFINITY})
+    {
+        for (bool invalidGravity : {false, true})
+        {
+            FallProtection protection;
+            Vector3 gravity = invalidGravity ? Vector3{invalid, 0, 1} : Vector3{0, 0, 1};
+            Vector3 acceleration = invalidGravity ? Vector3{0, 0, 1} : Vector3{invalid, 0, 1};
+            assert(!protection.uprightForArming(gravity, acceleration, 1, 0, 5));
+            assert(protection.update(gravity, acceleration, 1, 0));
+        }
+    }
+}
+
 void testSaturationSlewAndAntiWindup()
 {
     PidController pid;
+    pid.targetDeg = 0;
     pid.kp = 100;
     pid.ki = 100;
     pid.kd = 0;
@@ -154,6 +189,7 @@ void testRestoringAccelerationInSimplePendulum()
     // Illustrative plant only: ideal no-slip wheels, 10000 steps/m, 18 cm CoM.
     // This guards the acceleration integration and feedback sign, not real tuning.
     PidController pid;
+    pid.targetDeg = 0; // Ideal plant balances at zero tilt.
     // Fixed reference-plant gains, independent of the user's live tuning defaults.
     pid.kp = 2500;
     pid.ki = 0;
@@ -400,6 +436,8 @@ int main()
     testAccelerometerCorrection();
     testMagneticRejectionAndHeadingIsolation();
     testPidTermsAndNoTargetDerivativeKick();
+    testInvalidPidInputs();
+    testInvalidFallInputs();
     testSaturationSlewAndAntiWindup();
     testRestoringAccelerationInSimplePendulum();
     testPhysicalSpeedCap();
