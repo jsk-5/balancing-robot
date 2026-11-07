@@ -13,7 +13,7 @@ public:
     static constexpr uint32_t INTERVAL_US = 50000; // Outer loop: 20 Hz.
     bool enabled = true;
     float targetMps = 0;
-    float kp = 4.5; // deg / (m/s)
+    float kp = 10; // deg / (m/s)
     float ki = 0; // deg / ((m/s) * s); start with proportional control.
     float maxLeanDeg = 20;
     float slewDegS = 100;
